@@ -207,4 +207,9 @@ config.MCP_RESOURCE_URL = process.env.MCP_RESOURCE_URL
   || `https://${process.env.API_EXTERNAL_HOSTNAME
     || `api.${process.env.EXTERNAL_HOSTNAME || (process.env.IS_TESTNET ? 'rinkeby.like.co' : 'like.co')}`}/mcp`;
 
+// Comma separated hosts whose OAuth client metadata documents may be fetched,
+// an empty value rejects every MCP client.
+config.MCP_OAUTH_CLIENT_HOST_ALLOWLIST = process.env.MCP_OAUTH_CLIENT_HOST_ALLOWLIST
+  ?? 'claude.ai,chatgpt.com';
+
 module.exports = config;
