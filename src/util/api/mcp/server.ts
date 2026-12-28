@@ -24,19 +24,24 @@ async function callTool(ctx: McpGrantContext, name: string, args: unknown) {
     return toolResult(JSON.stringify(await tool.handler(ctx, input.data) ?? null));
   } catch (err) {
     if (err instanceof ValidationError) return toolResult(err.message, true);
+    throw err;
+  }
+}
+
+// The SDK sends a thrown error's message to the client, so only protocol errors pass.
+async function maskErrors<T>(run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof ProtocolError) throw err;
     // eslint-disable-next-line no-console
     console.error(err);
     throw new ProtocolError(ProtocolErrorCode.InternalError, 'Internal error');
   }
 }
 
-// The low-level Server, since McpServer reports any thrown message to the client.
-function createServer(ctx: McpGrantContext): Server {
-  const server = new Server(
-    { name: '3ook.com publishing', version: '1.0.0' },
-    { capabilities: { tools: {} } },
-  );
-  server.setRequestHandler('tools/list', () => ({
+function listTools(ctx: McpGrantContext) {
+  return {
     tools: MCP_TOOLS
       .filter((tool) => ctx.scopes.includes(tool.scope))
       .map(({ name, description, inputSchema }) => ({
@@ -48,8 +53,19 @@ function createServer(ctx: McpGrantContext): Server {
           type: 'object',
         } as Tool['inputSchema'],
       })),
-  }));
-  server.setRequestHandler('tools/call', ({ params }) => callTool(ctx, params.name, params.arguments));
+  };
+}
+
+// The low-level Server, since McpServer reports any thrown message to the client.
+function createServer(ctx: McpGrantContext): Server {
+  const server = new Server(
+    { name: '3ook.com publishing', version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler('tools/list', () => maskErrors(() => listTools(ctx)));
+  server.setRequestHandler('tools/call', ({ params }) => (
+    maskErrors(() => callTool(ctx, params.name, params.arguments))
+  ));
   return server;
 }
 
@@ -82,7 +98,19 @@ export async function handleMcpRequest(
       headers: { 'WWW-Authenticate': getBearerChallenge({ scope, error: 'insufficient_scope' }) },
     });
   }
-  // No subscription streams, which would outlive the revocation of their token.
-  const handler = createMcpHandler(() => createServer(ctx), { maxSubscriptions: 0 });
-  return handler.fetch(await toWebRequest(req, body), { parsedBody: body });
+  // Client rejections reach onerror too, so only a server error response makes one an error.
+  let lastError: Error | undefined;
+  const handler = createMcpHandler(() => createServer(ctx), {
+    // No subscription streams, which would outlive the revocation of their token.
+    maxSubscriptions: 0,
+    onerror: (err) => {
+      lastError = err;
+      // eslint-disable-next-line no-console
+      console.warn(err.message);
+    },
+  });
+  const res = await handler.fetch(await toWebRequest(req, body), { parsedBody: body });
+  // eslint-disable-next-line no-console
+  if (res.status >= 500) console.error(lastError);
+  return res;
 }

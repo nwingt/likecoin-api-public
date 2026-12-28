@@ -1,6 +1,7 @@
 import {
-  describe, it, expect, vi, afterEach,
+  describe, it, expect, vi, beforeEach, afterEach,
 } from 'vitest';
+import { Server } from '@modelcontextprotocol/server';
 import * as z from 'zod-v4';
 
 import { authorizeAs, mcpPost, rpc } from './mcp-helpers';
@@ -20,6 +21,7 @@ const METADATA_URL = '/.well-known/oauth-protected-resource/mcp';
 const MODERN_VERSION = '2026-07-28';
 
 const echoHandler = vi.fn();
+const REAL_TOOLS = [...MCP_TOOLS];
 
 function registerEcho() {
   MCP_TOOLS.push({
@@ -46,9 +48,14 @@ function modernRpc(method: string, params: Record<string, unknown>, token: strin
   });
 }
 
-afterEach(() => {
+beforeEach(() => {
   MCP_TOOLS.length = 0;
+});
+
+afterEach(() => {
+  MCP_TOOLS.splice(0, MCP_TOOLS.length, ...REAL_TOOLS);
   echoHandler.mockReset();
+  vi.restoreAllMocks();
 });
 
 describe('MCP endpoint authentication', () => {
@@ -114,6 +121,7 @@ describe('MCP endpoint transport', () => {
   });
 
   it('refuses to open a subscription stream', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { accessToken } = await authorizeAs(WALLET_A);
     const res = await modernRpc('subscriptions/listen', { notifications: {} }, accessToken);
     expect(res.data.error.code).toBe(-32603);
@@ -134,12 +142,29 @@ describe('MCP endpoint transport', () => {
   });
 
   it('answers malformed messages with a JSON-RPC error', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { accessToken } = await authorizeAs(WALLET_A);
     const res = await mcpPost({ foo: 'bar' }, accessToken);
     expect(res.status).toBe(400);
     expect(res.data.error.code).toEqual(expect.any(Number));
+    // A client rejection is not logged as an error.
+    expect(warn).toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
     const broken = await mcpPost('{"jsonrpc":', accessToken, { 'Content-Type': 'application/json' });
     expect(broken.status).toBe(400);
+  });
+
+  it('logs a serving failure without sending its details', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { accessToken } = await authorizeAs(WALLET_A);
+    const failure = new Error('firestore secret path');
+    vi.spyOn(Server.prototype, 'setRequestHandler').mockImplementation(() => { throw failure; });
+    const res = await rpc('tools/list', {}, accessToken);
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.data)).not.toContain('secret');
+    expect(log).toHaveBeenCalledWith(failure);
   });
 
   it('refuses batches, which would slip past the rate limit', async () => {
@@ -220,7 +245,28 @@ describe('MCP tool dispatch', () => {
     expect(res.data.error).toEqual({ code: -32603, message: 'Internal error' });
     expect(JSON.stringify(res.data)).not.toContain('secret');
     expect(log).toHaveBeenCalled();
-    log.mockRestore();
+  });
+
+  it.each([
+    ['tools/list', z.date(), {}],
+    ['tools/call', z.object({ text: z.string().transform(() => { throw new Error('secret'); }) }), {
+      name: 'broken', arguments: { text: 'x' },
+    }],
+  ])('hides an error thrown by a schema in %s', async (method, inputSchema, params) => {
+    MCP_TOOLS.push({
+      name: 'broken', description: 'Broken', scope: 'books:read', inputSchema, handler: echoHandler,
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { accessToken } = await authorizeAs(WALLET_A);
+    const res = await rpc(method, params, accessToken);
+    expect(res.data.error).toEqual({ code: -32603, message: 'Internal error' });
+    expect(log).toHaveBeenCalled();
+  });
+
+  it('can convert the input schema of every registered tool', () => {
+    REAL_TOOLS.forEach(({ inputSchema }) => {
+      expect(() => z.toJSONSchema(inputSchema, { io: 'input' })).not.toThrow();
+    });
   });
 
   it('rejects an unknown tool', async () => {
