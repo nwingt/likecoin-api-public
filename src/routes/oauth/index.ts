@@ -1,7 +1,7 @@
 import express, {
   Router, type Request, type Response, type NextFunction,
 } from 'express';
-import RateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import RateLimit from 'express-rate-limit';
 import { MCP_OAUTH_ISSUER, TEST_MODE } from '../../constant';
 import { jwtAuth } from '../../middleware/jwt';
 import { resolveClient, assertRedirectUri, type McpClientInfo } from '../../util/api/mcp/client';
@@ -12,8 +12,11 @@ import {
   revokeToken,
   listGrants,
   revokeGrant,
-  isMcpEnabledForWallet,
+  assertMcpEnabled,
 } from '../../util/api/mcp/grant';
+import {
+  getCredentialKey, getIpKey, getTokenCredential, getWalletKey,
+} from '../../util/api/mcp/rateLimit';
 import { parseScope } from '../../util/api/mcp/scopes';
 import {
   ApproveBodySchema,
@@ -28,18 +31,28 @@ import { MCP_RESOURCE_URL } from '../../../config/config';
 
 const router = Router();
 
-// Failed client lookups are not cached, so these limits also cap outbound fetches.
-const createLimiter = () => RateLimit({
+const createLimiter = (
+  limit: number,
+  getKey: (req: Request) => string | undefined,
+) => RateLimit({
   windowMs: 60 * 1000,
-  max: TEST_MODE ? Number.MAX_SAFE_INTEGER : 30,
+  max: TEST_MODE ? Number.MAX_SAFE_INTEGER : limit,
   message: { error: 'TOO_MANY_REQUESTS' },
-  keyGenerator: (req) => (
-    req.user?.wallet || ipKeyGenerator(req.headers['x-real-ip'] as string || req.ip || '')
-  ),
+  skip: (req) => !getKey(req),
+  keyGenerator: (req) => getKey(req) as string,
 });
-const authorizeLimiter = createLimiter();
-const tokenLimiter = createLimiter();
-const revokeLimiter = createLimiter();
+
+// Wallets are free to create, so the IP cap bounds the outbound client lookups of one caller.
+const authorizeLimiters = [createLimiter(30, getWalletKey), createLimiter(90, getIpKey)];
+
+// Hosted clients share server IPs, so the tight limit is per credential and the IP one is loose.
+const tokenIpLimiter = createLimiter(600, getIpKey);
+const tokenCredentialLimiter = createLimiter(
+  10,
+  (req) => getCredentialKey(getTokenCredential(req.body)),
+);
+const revokeIpLimiter = createLimiter(600, getIpKey);
+const revokeCredentialLimiter = createLimiter(10, (req) => getCredentialKey(req.body?.token));
 
 const parseForm = express.urlencoded({ extended: false });
 
@@ -114,19 +127,21 @@ function buildRedirect(redirectUri: string, params: Record<string, string | unde
 router.post(
   '/authorize/preview',
   firstPartyAuth('read:nftbook'),
-  authorizeLimiter,
+  authorizeLimiters,
   async (req, res, next) => {
     try {
       const wallet = getWallet(req);
       const body = parseRequest(PreviewBodySchema, req.body);
       assertResource(body.resource);
       const scopes = parseScope(body.scope);
+      // Before the client lookup, so only enabled publishers can trigger an outbound fetch.
+      await assertMcpEnabled(wallet);
       const client = await resolveRedirectClient(body.client_id, body.redirect_uri);
       res.json({
         clientName: client.clientName,
         clientHost: new URL(client.clientId).host,
         scopes,
-        isEnabled: await isMcpEnabledForWallet(wallet),
+        isEnabled: true,
       });
     } catch (err) {
       next(err);
@@ -137,13 +152,14 @@ router.post(
 router.post(
   '/authorize/approve',
   firstPartyAuth('write:nftbook'),
-  authorizeLimiter,
+  authorizeLimiters,
   async (req, res, next) => {
     try {
       const wallet = getWallet(req);
       const body = parseRequest(ApproveBodySchema, req.body);
       assertResource(body.resource);
       const scopes = parseScope(body.scope);
+      await assertMcpEnabled(wallet);
       const client = await resolveRedirectClient(body.client_id, body.redirect_uri);
       const code = await createAuthorizationCode({
         wallet,
@@ -164,10 +180,12 @@ router.post(
 router.post(
   '/authorize/deny',
   firstPartyAuth('read:nftbook'),
-  authorizeLimiter,
+  authorizeLimiters,
   async (req, res, next) => {
     try {
+      const wallet = getWallet(req);
       const body = parseRequest(DenyBodySchema, req.body);
+      await assertMcpEnabled(wallet);
       await resolveRedirectClient(body.client_id, body.redirect_uri);
       res.json({
         redirectTo: buildRedirect(body.redirect_uri, { error: 'access_denied', state: body.state }),
@@ -181,8 +199,9 @@ router.post(
 router.post(
   '/token',
   noStore,
-  tokenLimiter,
+  tokenIpLimiter,
   parseForm,
+  tokenCredentialLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const grantType = req.body?.grant_type;
@@ -216,8 +235,9 @@ router.post(
 
 router.post(
   '/revoke',
-  revokeLimiter,
+  revokeIpLimiter,
   parseForm,
+  revokeCredentialLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { token } = parseRequest(RevokeBodySchema, req.body);

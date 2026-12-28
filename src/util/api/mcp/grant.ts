@@ -79,7 +79,7 @@ export async function isMcpEnabledForWallet(wallet: string): Promise<boolean> {
   return doc.data()?.isMcpEnabled === true;
 }
 
-async function assertMcpEnabled(wallet: string): Promise<void> {
+export async function assertMcpEnabled(wallet: string): Promise<void> {
   if (!await isMcpEnabledForWallet(wallet)) {
     throw new ValidationError('MCP_NOT_ENABLED', 403);
   }

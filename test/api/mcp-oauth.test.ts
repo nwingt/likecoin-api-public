@@ -153,10 +153,16 @@ describe('MCP OAuth routes', () => {
     expect((await get('/api/oauth/grants', noWallet)).status).toBe(403);
   });
 
-  it('未啟用 MCP 的出版者不能 approve', async () => {
-    const res = await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, loginB);
-    expect(res.status).toBe(403);
-    expect(res.data).toBe('MCP_NOT_ENABLED');
+  it('未啟用 MCP 的出版者被拒，且不抓取用戶端 metadata', async () => {
+    for (const res of [
+      await post('/api/oauth/authorize/preview', authorizeBody, loginB),
+      await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, loginB),
+      await post('/api/oauth/authorize/deny', target, loginB),
+    ]) {
+      expect(res.status).toBe(403);
+      expect(res.data).toBe('MCP_NOT_ENABLED');
+    }
+    expect(resolveClient).not.toHaveBeenCalled();
   });
 
   it('redirect_uri 不符時回錯誤而不是重定向網址', async () => {
