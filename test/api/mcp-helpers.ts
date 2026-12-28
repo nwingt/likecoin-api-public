@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import { MCP_RESOURCE_URL } from '../../config/config';
-import { likeNFTBookUserCollection } from '../../src/util/firebase';
+import { likeNFTBookCollection, likeNFTBookUserCollection } from '../../src/util/firebase';
 import { createAuthorizationCode, exchangeAuthorizationCode } from '../../src/util/api/mcp/grant';
 import type { McpScope } from '../../src/util/api/mcp/scopes';
+import { makeTimestampFromMillis as ts } from '../stub/firebase';
 import axiosist from './axiosist';
 
 export const CLIENT_ID = 'https://client.example/meta.json';
@@ -10,6 +11,18 @@ export const CLIENT_NAME = 'Agent';
 export const REDIRECT_URI = 'https://client.example/cb';
 export const VERIFIER = 'test-code-verifier-0123456789-abcdefghijklmnopq';
 export const CODE_CHALLENGE = crypto.createHash('sha256').update(VERIFIER).digest('base64url');
+
+export const BOOK_TIMESTAMP = 1_700_000_000_000;
+
+export async function makeNFTBookStub(classId: string, overrides: Record<string, unknown> = {}) {
+  await likeNFTBookCollection.doc(classId).set({
+    classId,
+    ownerWallet: 'wallet1',
+    prices: [],
+    timestamp: ts(BOOK_TIMESTAMP),
+    ...overrides,
+  } as any);
+}
 
 // Also enables MCP for the wallet, since grants cannot be issued otherwise.
 export async function authorizeAs(
