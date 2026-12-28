@@ -7,6 +7,8 @@ import {
   authorizeAs, BOOK_TIMESTAMP, makeNFTBookStub, rpc,
 } from './mcp-helpers';
 import * as bookUtil from '../../src/util/api/likernft/book';
+import { likeNFTBookCollection } from '../../src/util/firebase';
+import { getOwnedBookInfo } from '../../src/util/api/mcp/ownership';
 
 const WALLET_A = mockEVMAddress('a1');
 const WALLET_B = mockEVMAddress('b2');
@@ -15,6 +17,7 @@ const BOOK_B = mockEVMAddress(0x71);
 const BOOK_B_MOD = mockEVMAddress(0x72);
 const BOOK_A_EXTRA = mockEVMAddress(0x73);
 const MERCH_A = mockEVMAddress(0x74);
+const BOOK_A_FULL = mockEVMAddress(0x76);
 const UNKNOWN_ID = mockEVMAddress(0x1);
 const EXCLUDED_KEYS = [
   'moderatorWallets',
@@ -25,6 +28,116 @@ const EXCLUDED_KEYS = [
   'platformCommissionRatio',
   'channelCommissionRatio',
 ];
+
+const LONG_TEXT_KEYS = [
+  'description',
+  'descriptionFull',
+  'descriptionByLocale',
+  'descriptionFullByLocale',
+  'descriptionSummary',
+  'tableOfContents',
+  'previewContent',
+];
+const SUMMARY_KEYS = [
+  'classId', 'canonicalUrl', 'name', 'author', 'publisher', 'isbn', 'prices', 'stock', 'sold',
+  'isSoldOut', 'isHidden', 'isPendingReview', 'approvalStatus', 'isApprovedForSale',
+  'isApprovedForIndexing', 'isApprovedForAds', 'timestamp',
+];
+const SUMMARY_PRICE_KEYS = [
+  'index', 'order', 'name', 'price', 'stock', 'sold', 'isSoldOut', 'isUnlisted',
+];
+const DETAIL_KEYS = [
+  ...SUMMARY_KEYS,
+  'id', 'productType', 'availableTerritories', 'maxQuantityPerOrder', 'likeClassId',
+  'evmClassId', 'redirectClassId', 'chain', 'minPrice', 'pendingNFTCount', 'ownerWallet',
+  'mustClaimToView', 'hideDownload', 'hideAudio', 'isAudioPlusReadingOnly', 'hideUpsell',
+  'enableCustomMessagePage', 'signedMessageText', 'enableSignatureImage', 'recommendedClassIds',
+  'inLanguage', 'datePublished', 'alternativeHeadline', 'nameByLocale', 'promotionalImages',
+  'promotionalVideos', 'reviewTitle', 'reviewURL', 'keywords', 'thumbnailUrl', 'productImageUrl',
+  'thumbnails', 'usageInfo', 'genre', 'isAdultOnly', 'isLikerLandArt', 'isPublicDomain',
+  'hasAIGeneratedContent', 'restrictedTerritories', 'restrictedTerritoriesSetBy',
+  'plusPromoEnabled', 'plusPromoPeriod', 'isPlusReadingEnabled', 'isPreviewEnabled',
+  'previewPercentage', ...LONG_TEXT_KEYS,
+];
+const DETAIL_PRICE_KEYS = [
+  ...SUMMARY_PRICE_KEYS,
+  'priceInDecimalByCurrency', 'description', 'isAutoDeliver', 'autoMemo', 'isAllowCustomPrice',
+  'isTippingEnabled', 'plusPriceInDecimal', 'plusPriceInDecimalByCurrency',
+];
+
+// Every stored field set, so the exact key assertions cover each one.
+const FULL_LISTING = {
+  name: 'Full Book',
+  productType: 'book',
+  availableTerritories: ['HK'],
+  maxQuantityPerOrder: 1,
+  likeClassId: 'likenft1abc',
+  evmClassId: BOOK_A,
+  redirectClassId: BOOK_B,
+  minPriceInDecimal: 500,
+  pendingNFTCount: 1,
+  mustClaimToView: true,
+  hideDownload: true,
+  hideAudio: true,
+  isAudioPlusReadingOnly: true,
+  hideUpsell: true,
+  enableCustomMessagePage: true,
+  tableOfContents: 'Contents',
+  signedMessageText: 'Signed',
+  enableSignatureImage: true,
+  recommendedClassIds: [BOOK_B],
+  inLanguage: 'zh',
+  datePublished: '2026-01-01',
+  alternativeHeadline: 'Subtitle',
+  description: 'Long description',
+  descriptionFull: 'Longer description',
+  nameByLocale: { en: 'Full Book' },
+  descriptionByLocale: { en: 'Long description' },
+  descriptionFullByLocale: { en: 'Longer description' },
+  previewContent: 'Preview',
+  descriptionSummary: 'Summary',
+  promotionalImages: ['https://example.com/1.png'],
+  promotionalVideos: ['https://example.com/1.mp4'],
+  reviewTitle: 'Review',
+  reviewURL: 'https://example.com/review',
+  keywords: ['keyword'],
+  thumbnailUrl: 'https://example.com/cover.png',
+  author: { name: 'Author', description: 'Long author biography' },
+  publisher: 'Publisher',
+  usageInfo: 'https://example.com/licence',
+  isbn: '9780000000000',
+  genre: 'Fiction',
+  isHidden: false,
+  isPendingReview: false,
+  isAdultOnly: false,
+  isLikerLandArt: false,
+  isPublicDomain: false,
+  hasAIGeneratedContent: false,
+  restrictedTerritories: ['CN'],
+  restrictedTerritoriesSetBy: 'publisher',
+  approvalStatus: 'approved',
+  plusPromoEnabled: true,
+  plusPromoPeriod: 'month',
+  isPlusReadingEnabled: true,
+  isPreviewEnabled: true,
+  previewPercentage: 10,
+  prices: [{
+    name: { en: 'Edition' },
+    description: { en: 'Edition description' },
+    priceInDecimal: 500,
+    priceInDecimalByCurrency: { hkd: 3900 },
+    stock: 3,
+    sold: 2,
+    isAutoDeliver: true,
+    isUnlisted: false,
+    autoMemo: 'Thanks',
+    isAllowCustomPrice: false,
+    plusPriceInDecimal: 400,
+    plusPriceInDecimalByCurrency: { hkd: 3100 },
+    stripeProductId: 'prod_secret',
+    stripePriceId: 'price_secret',
+  }],
+};
 
 let tokenA: string;
 
@@ -60,6 +173,7 @@ function makeBookWithSecrets(classId: string, overrides: Record<string, unknown>
     moderatorWallets: [mockEVMAddress('c3')],
     connectedWallets: { [mockEVMAddress('c3')]: 10 },
     notificationEmails: ['someone@example.com'],
+    pendingShipmentCount: 1,
     aiReview: { reason: 'internal' },
     platformCommissionRatio: 0.1,
     channelCommissionRatio: 0.2,
@@ -98,11 +212,18 @@ describe('list_books', () => {
     expect(await listIds()).toEqual([BOOK_A, BOOK_A_EXTRA]);
   });
 
-  it('returns owner figures without the excluded fields', async () => {
-    const { books: [book] } = await call('list_books', {});
-    expect(book).toMatchObject({ classId: BOOK_A, sold: 2, stock: 3 });
-    EXCLUDED_KEYS.forEach((key) => expect(book).not.toHaveProperty(key));
-    expect(JSON.stringify(book)).not.toContain('price_secret');
+  it('returns a summary of exactly the listed fields, without long text', async () => {
+    await makeBookWithSecrets(BOOK_A_FULL, {
+      ownerWallet: WALLET_A, ...FULL_LISTING, redirectClassId: '',
+    });
+    const { books: [, book] } = await call('list_books', {});
+    expect(Object.keys(book).sort()).toEqual([...SUMMARY_KEYS].sort());
+    expect(Object.keys(book.prices[0]).sort()).toEqual([...SUMMARY_PRICE_KEYS].sort());
+    expect(book).toMatchObject({
+      classId: BOOK_A_FULL, author: 'Author', publisher: 'Publisher', sold: 2, stock: 3,
+    });
+    LONG_TEXT_KEYS.forEach((key) => expect(book).not.toHaveProperty(key));
+    expect(JSON.stringify(book)).not.toContain('Long');
   });
 
   it('pages with a cursor taken from the last book of a full page', async () => {
@@ -131,12 +252,14 @@ describe('list_books', () => {
 });
 
 describe('get_book', () => {
-  it('returns an owned book without the excluded fields', async () => {
-    const book = await call('get_book', { classId: BOOK_A });
-    expect(book).toMatchObject({ classId: BOOK_A, name: 'Book A', sold: 2 });
-    expect(book.prices).toHaveLength(1);
+  it('returns an owned book with exactly the allowed fields', async () => {
+    await makeBookWithSecrets(BOOK_A_FULL, { ownerWallet: WALLET_A, ...FULL_LISTING });
+    const book = await call('get_book', { classId: BOOK_A_FULL });
+    expect(Object.keys(book).sort()).toEqual([...DETAIL_KEYS].sort());
+    expect(Object.keys(book.prices[0]).sort()).toEqual([...DETAIL_PRICE_KEYS].sort());
+    expect(book).toMatchObject({ classId: BOOK_A_FULL, descriptionFull: 'Longer description', sold: 2 });
     EXCLUDED_KEYS.forEach((key) => expect(book).not.toHaveProperty(key));
-    expect(JSON.stringify(book)).not.toContain('price_secret');
+    expect(JSON.stringify(book)).not.toContain('_secret');
   });
 
   it('accepts a class id in any letter case', async () => {
@@ -163,6 +286,18 @@ describe('get_book', () => {
     const result = await callRaw('get_book', args);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('INVALID_ARGUMENTS');
+  });
+});
+
+describe('getOwnedBookInfo', () => {
+  it.each(['a/b', '', 'a'.repeat(101)])('rejects the malformed id %j without a read', async (classId) => {
+    const read = vi.spyOn(likeNFTBookCollection, 'doc');
+    const ctx = {
+      grantId: 'g', clientId: 'c', wallet: WALLET_A, scopes: [],
+    };
+    await expect(getOwnedBookInfo(ctx, classId)).rejects.toThrow('CLASS_ID_NOT_FOUND');
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
   });
 });
 

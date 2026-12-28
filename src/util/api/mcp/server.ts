@@ -106,7 +106,7 @@ export async function handleMcpRequest(
     onerror: (err) => {
       lastError = err;
       // eslint-disable-next-line no-console
-      console.warn(err.message);
+      console.warn(err);
     },
   });
   const res = await handler.fetch(await toWebRequest(req, body), { parsedBody: body });
