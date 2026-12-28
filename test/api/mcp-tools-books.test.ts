@@ -305,7 +305,8 @@ describe('book tool scopes', () => {
   it('neither lists nor runs the tools for a grant without books:read', async () => {
     const { accessToken } = await authorizeAs(WALLET_A, ['sales:read']);
     const list = await rpc('tools/list', {}, accessToken);
-    expect(list.data.result.tools).toEqual([]);
+    expect(list.data.result.tools.map((t: any) => t.name))
+      .toEqual(['list_orders', 'get_sales_report']);
     const calls = [
       { name: 'list_books', arguments: {} },
       { name: 'get_book', arguments: { classId: BOOK_A } },

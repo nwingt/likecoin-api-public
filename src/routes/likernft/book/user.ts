@@ -6,11 +6,12 @@ import { FieldValue, likeNFTBookUserCollection } from '../../../util/firebase';
 import { checkIsStripeConnectAccountReady, getStripeClient } from '../../../util/stripe';
 import { BOOK3_HOSTNAME, NFT_BOOKSTORE_HOSTNAME, PUBSUB_TOPIC_MISC } from '../../../constant';
 import publisher from '../../../util/gcloudPub';
-import { filterBookPurchaseCommission, sendValidatedJSON } from '../../../util/ValidationHelper';
+import { sendValidatedJSON } from '../../../util/ValidationHelper';
 import {
   getBookUserInfoFromWallet,
   getSubscriptionAffiliateReportForWallet,
 } from '../../../util/api/likernft/book/user';
+import { listBookCommissions } from '../../../util/api/likernft/book/report';
 import { getPlusReadingReportForWallet } from '../../../util/api/plus/report';
 import { getPlusReadingStatsForWallet } from '../../../util/api/plus/stats';
 import {
@@ -34,7 +35,6 @@ import {
   type BookUserConnectStatusResponse,
   type StripeConnectSite,
 } from '../../../util/api/likernft/book/schemas';
-import type { BookPurchaseCommission } from '../../../types/book';
 
 const STRIPE_CONNECT_REDIRECT_HOSTS: Record<StripeConnectSite, string> = {
   press: NFT_BOOKSTORE_HOSTNAME,
@@ -384,20 +384,7 @@ router.get(
       if (!wallet) {
         throw new ValidationError('WALLET_NOT_SET', 403);
       }
-      const commissionQuery = await likeNFTBookUserCollection
-        .doc(wallet)
-        .collection('commissions')
-        .orderBy('timestamp', 'desc')
-        .limit(250)
-        .get();
-      const list = commissionQuery.docs.map((doc) => {
-        const data = doc.data();
-        data.id = doc.id;
-        return data as BookPurchaseCommission;
-      }).map((data) => filterBookPurchaseCommission(data, {
-        includeBuyerEmail: data.ownerWallet === wallet,
-      }));
-      sendValidatedJSON(res, BookUserCommissionsResponseSchema, { commissions: list });
+      sendValidatedJSON(res, BookUserCommissionsResponseSchema, await listBookCommissions(wallet));
     } catch (err) {
       next(err);
     }

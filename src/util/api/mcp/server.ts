@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/server';
 import * as z from 'zod-v4';
 import { ValidationError } from '../../ValidationError';
+import { publishToolCallAudit } from './audit';
 import { getBearerChallenge } from './challenge';
 import type { McpGrantContext } from './grant';
 import { MCP_TOOLS } from './tools';
@@ -13,18 +14,32 @@ function toolResult(text: string, isError?: boolean) {
   return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
 }
 
-async function callTool(ctx: McpGrantContext, name: string, args: unknown) {
-  const tool = MCP_TOOLS.find((t) => t.name === name && ctx.scopes.includes(t.scope));
-  if (!tool) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
-  const input = tool.inputSchema.safeParse(args ?? {});
-  if (!input.success) {
-    return toolResult(`INVALID_ARGUMENTS\n${z.prettifyError(input.error)}`, true);
-  }
+async function callTool(req: Request, ctx: McpGrantContext, name: string, args: unknown) {
+  const startedAt = Date.now();
+  // Stands for anything thrown, which the caller masks.
+  let outcome = 'INTERNAL_ERROR';
   try {
-    return toolResult(JSON.stringify(await tool.handler(ctx, input.data) ?? null));
+    const tool = MCP_TOOLS.find((t) => t.name === name && ctx.scopes.includes(t.scope));
+    if (!tool) {
+      outcome = 'TOOL_NOT_FOUND';
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
+    }
+    const input = tool.inputSchema.safeParse(args ?? {});
+    if (!input.success) {
+      outcome = 'INVALID_ARGUMENTS';
+      return toolResult(`INVALID_ARGUMENTS\n${z.prettifyError(input.error)}`, true);
+    }
+    const result = toolResult(JSON.stringify(await tool.handler(ctx, input.data) ?? null));
+    outcome = 'success';
+    return result;
   } catch (err) {
-    if (err instanceof ValidationError) return toolResult(err.message, true);
-    throw err;
+    if (!(err instanceof ValidationError)) throw err;
+    outcome = err.message;
+    return toolResult(err.message, true);
+  } finally {
+    publishToolCallAudit(req, ctx, {
+      name, args, outcome, startedAt,
+    });
   }
 }
 
@@ -57,23 +72,34 @@ function listTools(ctx: McpGrantContext) {
 }
 
 // The low-level Server, since McpServer reports any thrown message to the client.
-function createServer(ctx: McpGrantContext): Server {
+function createServer(req: Request, ctx: McpGrantContext): Server {
   const server = new Server(
     { name: '3ook.com publishing', version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler('tools/list', () => maskErrors(() => listTools(ctx)));
   server.setRequestHandler('tools/call', ({ params }) => (
-    maskErrors(() => callTool(ctx, params.name, params.arguments))
+    maskErrors(() => callTool(req, ctx, params.name, params.arguments))
   ));
   return server;
 }
 
+function getToolCallParams(body: unknown): { name?: unknown; arguments?: unknown } | undefined {
+  const { method, params } = (body || {}) as { method?: unknown; params?: object };
+  return method === 'tools/call' ? params || {} : undefined;
+}
+
+// The SDK rejects these before the tool call handler runs.
+function isMalformedToolCall({ name, arguments: args }: { name?: unknown; arguments?: unknown }) {
+  return (
+    typeof name !== 'string'
+    || (args !== undefined && (!args || typeof args !== 'object' || Array.isArray(args)))
+  );
+}
+
 // Checked ahead of the SDK, as an HTTP 403 is what makes clients ask for more scopes.
-function getMissingScope(ctx: McpGrantContext, body: unknown): string | undefined {
-  const { method, params } = (body || {}) as { method?: unknown; params?: { name?: unknown } };
-  if (method !== 'tools/call') return undefined;
-  const tool = MCP_TOOLS.find((t) => t.name === params?.name);
+function getMissingScope(ctx: McpGrantContext, name: unknown): string | undefined {
+  const tool = MCP_TOOLS.find((t) => t.name === name);
   return tool && !ctx.scopes.includes(tool.scope) ? tool.scope : undefined;
 }
 
@@ -91,7 +117,17 @@ export async function handleMcpRequest(
       error: { code: ProtocolErrorCode.InvalidRequest, message: 'Batch requests are not supported' },
     }, { status: 400 });
   }
-  const scope = getMissingScope(ctx, body);
+  const call = getToolCallParams(body);
+  const scope = call && getMissingScope(ctx, call.name);
+  // Calls which never reach callTool are recorded here.
+  if (call && (scope || isMalformedToolCall(call))) {
+    publishToolCallAudit(req, ctx, {
+      name: call.name,
+      args: call.arguments,
+      outcome: scope ? 'INSUFFICIENT_SCOPE' : 'INVALID_REQUEST',
+      startedAt: Date.now(),
+    });
+  }
   if (scope) {
     return Response.json({ error: 'insufficient_scope' }, {
       status: 403,
@@ -100,7 +136,7 @@ export async function handleMcpRequest(
   }
   // Client rejections reach onerror too, so only a server error response makes one an error.
   let lastError: Error | undefined;
-  const handler = createMcpHandler(() => createServer(ctx), {
+  const handler = createMcpHandler(() => createServer(req, ctx), {
     // No subscription streams, which would outlive the revocation of their token.
     maxSubscriptions: 0,
     onerror: (err) => {
