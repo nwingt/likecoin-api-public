@@ -1,8 +1,7 @@
 import express, {
   Router, type Request, type Response, type NextFunction,
 } from 'express';
-import RateLimit from 'express-rate-limit';
-import { MCP_OAUTH_ISSUER, TEST_MODE } from '../../constant';
+import { MCP_OAUTH_ISSUER } from '../../constant';
 import { jwtAuth } from '../../middleware/jwt';
 import { resolveClient, assertRedirectUri, type McpClientInfo } from '../../util/api/mcp/client';
 import {
@@ -15,7 +14,7 @@ import {
   assertMcpEnabled,
 } from '../../util/api/mcp/grant';
 import {
-  getCredentialKey, getIpKey, getTokenCredential, getWalletKey,
+  createLimiter, getCredentialKey, getIpKey, getTokenCredential, getWalletKey,
 } from '../../util/api/mcp/rateLimit';
 import { parseScope } from '../../util/api/mcp/scopes';
 import {
@@ -30,17 +29,6 @@ import { ValidationError } from '../../util/ValidationError';
 import { MCP_RESOURCE_URL } from '../../../config/config';
 
 const router = Router();
-
-const createLimiter = (
-  limit: number,
-  getKey: (req: Request) => string | undefined,
-) => RateLimit({
-  windowMs: 60 * 1000,
-  max: TEST_MODE ? Number.MAX_SAFE_INTEGER : limit,
-  message: { error: 'TOO_MANY_REQUESTS' },
-  skip: (req) => !getKey(req),
-  keyGenerator: (req) => getKey(req) as string,
-});
 
 // Wallets are free to create, so the IP cap bounds the outbound client lookups of one caller.
 const authorizeLimiters = [createLimiter(30, getWalletKey), createLimiter(90, getIpKey)];

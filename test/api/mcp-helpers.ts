@@ -3,6 +3,7 @@ import { MCP_RESOURCE_URL } from '../../config/config';
 import { likeNFTBookUserCollection } from '../../src/util/firebase';
 import { createAuthorizationCode, exchangeAuthorizationCode } from '../../src/util/api/mcp/grant';
 import type { McpScope } from '../../src/util/api/mcp/scopes';
+import axiosist from './axiosist';
 
 export const CLIENT_ID = 'https://client.example/meta.json';
 export const CLIENT_NAME = 'Agent';
@@ -37,4 +38,30 @@ export async function authorizeAs(
     refreshToken: tokens.refresh_token,
     grantId: tokens.access_token.split('.')[0],
   };
+}
+
+// 2025-era clients are answered over SSE, so the single event is unwrapped into res.data.
+export async function mcpPost(body: unknown, token?: string, headers: Record<string, string> = {}) {
+  const res = await axiosist.post('/api/mcp', body, {
+    headers: {
+      Accept: 'application/json, text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+  }).catch((e) => e.response);
+  if (String(res.headers['content-type']).startsWith('text/event-stream')) {
+    res.data = JSON.parse(/^data: (.*)$/m.exec(res.data)![1]);
+  }
+  return res;
+}
+
+export function rpc(
+  method: string,
+  params: Record<string, unknown>,
+  token?: string,
+  headers: Record<string, string> = {},
+) {
+  return mcpPost({
+    jsonrpc: '2.0', id: 1, method, params,
+  }, token, headers);
 }

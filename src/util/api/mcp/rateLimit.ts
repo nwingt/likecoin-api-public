@@ -1,6 +1,17 @@
 import crypto from 'crypto';
 import type { Request } from 'express';
-import { ipKeyGenerator } from 'express-rate-limit';
+import RateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { TEST_MODE } from '../../../constant';
+
+export function createLimiter(limit: number, getKey: (req: Request) => string | undefined) {
+  return RateLimit({
+    windowMs: 60 * 1000,
+    max: TEST_MODE ? Number.MAX_SAFE_INTEGER : limit,
+    message: { error: 'TOO_MANY_REQUESTS' },
+    skip: (req) => !getKey(req),
+    keyGenerator: (req) => getKey(req) as string,
+  });
+}
 
 export function getWalletKey(req: Request): string | undefined {
   return req.user?.wallet;
