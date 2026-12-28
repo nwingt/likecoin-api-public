@@ -212,4 +212,8 @@ config.MCP_RESOURCE_URL = process.env.MCP_RESOURCE_URL
 config.MCP_OAUTH_CLIENT_HOST_ALLOWLIST = process.env.MCP_OAUTH_CLIENT_HOST_ALLOWLIST
   ?? 'claude.ai,chatgpt.com';
 
+// Consent page of publish.3ook.com, advertised as the OAuth authorization endpoint.
+config.MCP_OAUTH_AUTHORIZE_URL = process.env.MCP_OAUTH_AUTHORIZE_URL
+  || `https://${process.env.IS_TESTNET ? 'publish.sepolia.3ook.com' : 'publish.3ook.com'}/oauth/authorize`;
+
 module.exports = config;
