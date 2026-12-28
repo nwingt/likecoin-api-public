@@ -2,12 +2,19 @@ import axios from 'axios';
 import { Request, Response, NextFunction } from 'express';
 import { ValidationError } from '../util/ValidationError';
 
+const FORM_ONLY_PATH_REGEX = /\/oauth\/(token|revoke)\/?$/i;
+
 export default function errorHandler(
   err: unknown,
   req: Request,
   res: Response,
   next: NextFunction,
 ): void {
+  // The app-wide JSON parser fails before these routes, and its error holds the raw token.
+  if (FORM_ONLY_PATH_REGEX.test(req.path) && (err as { type?: string }).type) {
+    res.status(400).json({ error: 'invalid_request' });
+    return;
+  }
   if (err instanceof ValidationError) {
     if (err.status !== 404) {
       // eslint-disable-next-line no-console

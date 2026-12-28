@@ -2,6 +2,8 @@ import {
   describe, it, expect, vi, beforeEach, afterEach,
 } from 'vitest';
 import { Server } from '@modelcontextprotocol/server';
+import axiosistFor from 'axiosist';
+import express from 'express';
 import * as z from 'zod-v4';
 
 import { authorizeAs, mcpPost, rpc } from './mcp-helpers';
@@ -11,6 +13,7 @@ import { oauthGrantCollection } from '../../src/util/firebase';
 import { revokeGrant } from '../../src/util/api/mcp/grant';
 import { MCP_TOOLS } from '../../src/util/api/mcp/tools';
 import { ValidationError } from '../../src/util/ValidationError';
+import mcpRouter from '../../src/routes/mcp';
 
 vi.hoisted(() => {
   process.env.MCP_ALLOWED_ORIGINS = 'https://allowed.example, https://other.example';
@@ -141,6 +144,37 @@ describe('MCP endpoint transport', () => {
     expect(allowed.status).toBe(200);
   });
 
+  it('lets an allowed web page read the authentication challenge', async () => {
+    const res = await rpc('tools/list', {}, undefined, { Origin: 'https://allowed.example' });
+    expect(res.status).toBe(401);
+    expect(res.headers['access-control-expose-headers']).toContain('WWW-Authenticate');
+    const rejected = await rpc('tools/list', {}, undefined, { Origin: 'https://evil.example' });
+    expect(rejected.headers['access-control-expose-headers']).toBeUndefined();
+  });
+
+  it.each([
+    ['only express.json', [express.json()]],
+    ['no body parser', []],
+  ])('refuses a batch with a malformed content type, with %s', async (_, parsers) => {
+    const app = express();
+    parsers.forEach((parser) => app.use(parser));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    app.use('/mcp', mcpRouter);
+    const { accessToken } = await authorizeAs(WALLET_A);
+    const res = await axiosistFor(app).post('/mcp', Buffer.from(JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    ])), {
+      validateStatus: () => true,
+      headers: {
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json;;',
+      },
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(res.data)).not.toContain('"result"');
+  });
+
   it('answers malformed messages with a JSON-RPC error', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -186,6 +220,7 @@ describe('MCP tool dispatch', () => {
     expect(listed.data.result.tools).toEqual([{
       name: 'echo',
       description: 'Echo the text back',
+      annotations: { readOnlyHint: true, openWorldHint: false },
       inputSchema: expect.objectContaining({
         type: 'object',
         properties: { text: { type: 'string' } },

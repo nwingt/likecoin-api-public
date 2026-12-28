@@ -20,7 +20,10 @@ function isSafeRedirectUri(uri: string): boolean {
 const ClientDocumentSchema = z.object({
   client_id: z.string(),
   client_name: z.string().min(1),
-  redirect_uris: z.array(z.string().refine(isSafeRedirectUri)).nonempty(),
+  // Unsupported entries, such as custom schemes, are dropped rather than failing the document.
+  redirect_uris: z.array(z.string())
+    .transform((uris) => uris.filter(isSafeRedirectUri))
+    .refine((uris) => uris.length > 0),
 });
 
 export interface McpClientInfo {
@@ -57,8 +60,27 @@ function isAllowedClientId(clientId: string): boolean {
   );
 }
 
+function documentError(reason: string, status: number): Error {
+  return Object.assign(new Error(reason), { status });
+}
+
+// Says which check failed, and never includes the document itself.
+function logRejectedClient(clientId: string, err: unknown): void {
+  const {
+    code, message, status, response,
+  } = err as {
+    code?: string; message: string; status?: number; response?: { status?: number };
+  };
+  // eslint-disable-next-line no-console
+  console.warn('MCP client metadata rejected', {
+    host: new URL(clientId).host,
+    status: status ?? response?.status,
+    reason: code || message,
+  });
+}
+
 async function fetchClientDocument(clientId: string): Promise<McpClientInfo> {
-  const { data, headers } = await axios.get(clientId, {
+  const { data, headers, status } = await axios.get(clientId, {
     // A redirect could lead anywhere, so it is never followed.
     maxRedirects: 0,
     timeout: FETCH_TIMEOUT_MS,
@@ -66,10 +88,16 @@ async function fetchClientDocument(clientId: string): Promise<McpClientInfo> {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     maxContentLength: MAX_DOCUMENT_BYTES,
   });
-  if (!JSON_CONTENT_TYPE_REGEX.test(String(headers['content-type']))) throw invalidClient();
+  if (!JSON_CONTENT_TYPE_REGEX.test(String(headers['content-type']))) {
+    throw documentError('content-type', status);
+  }
   // Unknown fields and grant types are stripped rather than rejected.
-  const document = ClientDocumentSchema.parse(data);
-  if (document.client_id !== clientId) throw invalidClient();
+  const { success, data: document, error } = ClientDocumentSchema.safeParse(data);
+  if (!success) {
+    const paths = error.issues.map((issue) => issue.path.join('.') || '(root)');
+    throw documentError(`schema: ${paths.join(', ')}`, status);
+  }
+  if (document.client_id !== clientId) throw documentError('client_id mismatch', status);
   return { clientId, clientName: document.client_name, redirectUris: document.redirect_uris };
 }
 
@@ -78,7 +106,8 @@ export async function resolveClient(clientId: string): Promise<McpClientInfo> {
   const cached = clientCache.get(clientId);
   if (cached) return cached;
 
-  const client = await fetchClientDocument(clientId).catch(() => {
+  const client = await fetchClientDocument(clientId).catch((err) => {
+    logRejectedClient(clientId, err);
     throw invalidClient();
   });
   clientCache.set(clientId, client);

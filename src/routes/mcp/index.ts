@@ -8,15 +8,17 @@ const router = Router();
 
 // Hosted clients share server IPs, so the tight limit is per grant and the IP one is loose.
 const ipLimiter = createLimiter(600, getIpKey);
-const grantLimiter = createLimiter(120, (req) => req.mcp?.grantId);
+const grantLimiter = createLimiter(60, (req) => req.mcp?.grantId);
 
 router.post('/', mcpOriginGuard, ipLimiter, mcpAuth, grantLimiter, async (req, res) => {
+  // Left undefined, the SDK would parse the body itself and slip past the batch check.
+  const body = req.body ?? {};
   const handle = toNodeHandler(
-    { fetch: (webRequest) => handleMcpRequest(req, req.mcp!, req.body, webRequest) },
+    { fetch: (webRequest) => handleMcpRequest(req, req.mcp!, body, webRequest) },
     // eslint-disable-next-line no-console
     { onerror: (err) => console.error(err) },
   );
-  await handle(req, res, req.body);
+  await handle(req, res, body);
 });
 
 // Stateless, so there is no SSE stream to GET nor session to DELETE.

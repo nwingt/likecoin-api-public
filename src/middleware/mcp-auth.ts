@@ -13,6 +13,8 @@ export function mcpOriginGuard(req: Request, res: Response, next: NextFunction):
     res.status(403).json({ error: 'ORIGIN_NOT_ALLOWED' });
     return;
   }
+  // Without this a browser client cannot read the authentication challenge.
+  if (origin !== undefined) res.set('Access-Control-Expose-Headers', 'WWW-Authenticate');
   next();
 }
 

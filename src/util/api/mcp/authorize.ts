@@ -9,6 +9,7 @@ import {
   createAuthorizationCode,
   exchangeAuthorizationCode,
   refreshGrant,
+  type OnMcpGrantEvent,
   type TokenResponse,
 } from './grant';
 import {
@@ -120,6 +121,7 @@ export async function denyAuthorization(
 
 export async function exchangeToken(
   rawBody: Record<string, unknown> | undefined,
+  onEvent?: OnMcpGrantEvent,
 ): Promise<TokenResponse> {
   const grantType = rawBody?.grant_type;
   if (typeof grantType === 'string' && !['authorization_code', 'refresh_token'].includes(grantType)) {
@@ -135,11 +137,11 @@ export async function exchangeToken(
       redirectUri: body.redirect_uri,
       codeVerifier: body.code_verifier,
       resource: body.resource,
-    });
+    }, onEvent);
   }
   if (body.resource !== undefined) assertResource(body.resource);
   return refreshGrant({
     refreshToken: body.refresh_token,
     clientId: body.client_id,
-  });
+  }, onEvent);
 }

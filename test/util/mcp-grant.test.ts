@@ -98,11 +98,13 @@ describe('MCP OAuth grant', () => {
   });
 
   it('refresh 會輪換，舊 refresh token 重用即撤銷整個授權', async () => {
+    vi.useFakeTimers();
     const first = await exchange(await createAuthorizationCode(base));
     const second = await refreshGrant({
       refreshToken: first.refresh_token, clientId: base.clientId,
     });
     expect(await verifyAccessToken(first.access_token)).toBeNull();
+    vi.advanceTimersByTime(31_000);
     await expect(refreshGrant({ refreshToken: first.refresh_token, clientId: base.clientId }))
       .rejects.toThrow('INVALID_GRANT');
     expect(await verifyAccessToken(second.access_token)).toBeNull();
@@ -110,6 +112,59 @@ describe('MCP OAuth grant', () => {
 
   const refresh = (refreshToken: string) => refreshGrant({
     refreshToken, clientId: base.clientId,
+  });
+
+  it('輪換後 30 秒內重試剛換掉的 refresh token 只拒絕，授權照常可用', async () => {
+    vi.useFakeTimers();
+    const first = await exchange(await createAuthorizationCode(base));
+    const second = await refresh(first.refresh_token);
+    vi.advanceTimersByTime(30_000);
+    await expect(refresh(first.refresh_token)).rejects.toThrow('INVALID_GRANT');
+    expect(await verifyAccessToken(second.access_token)).not.toBeNull();
+    await expect(refresh(second.refresh_token)).resolves.toHaveProperty('access_token');
+  });
+
+  it('超過 30 秒才重用剛換掉的 refresh token 即撤銷授權', async () => {
+    vi.useFakeTimers();
+    const first = await exchange(await createAuthorizationCode(base));
+    const second = await refresh(first.refresh_token);
+    vi.advanceTimersByTime(30_001);
+    await expect(refresh(first.refresh_token)).rejects.toThrow('INVALID_GRANT');
+    expect(await verifyAccessToken(second.access_token)).toBeNull();
+  });
+
+  it('30 秒內重用兩次輪換之前的 refresh token 仍撤銷授權', async () => {
+    const first = await exchange(await createAuthorizationCode(base));
+    const third = await refresh((await refresh(first.refresh_token)).refresh_token);
+    await expect(refresh(first.refresh_token)).rejects.toThrow('INVALID_GRANT');
+    expect(await verifyAccessToken(third.access_token)).toBeNull();
+  });
+
+  it('同時 refresh 的落敗一方不會令授權被撤銷', async () => {
+    const first = await exchange(await createAuthorizationCode(base));
+    // The stub has no isolation, so transactions are queued and read fresh, as Firestore would.
+    const { runTransaction } = db;
+    const [grantId] = first.refresh_token.split('.');
+    let queue: Promise<unknown> = Promise.resolve();
+    const spy = vi.spyOn(db, 'runTransaction').mockImplementation((update: any) => {
+      const result = queue.then(() => runTransaction((t: any) => update({
+        ...t,
+        // A stub ref keeps the data it was created with, and only the grant changes here.
+        get: async (ref: any) => {
+          const snapshot = await t.get(ref);
+          return snapshot.id === grantId ? oauthGrantCollection.doc(grantId).get() : snapshot;
+        },
+      })));
+      queue = result.catch(() => {});
+      return result as any;
+    });
+    const results = await Promise.allSettled([
+      refresh(first.refresh_token), refresh(first.refresh_token),
+    ]);
+    spy.mockRestore();
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    const [winner] = results as [PromiseFulfilledResult<Awaited<ReturnType<typeof refresh>>>];
+    expect(await verifyAccessToken(winner.value.access_token)).not.toBeNull();
   });
 
   it('輪換超過 5 次之前的 refresh token 重用同樣撤銷授權', async () => {
@@ -217,6 +272,24 @@ describe('MCP OAuth grant', () => {
       await expect(revokeToken(t)).resolves.toBeUndefined();
     }
     expect(await verifyAccessToken(tokens.access_token)).not.toBeNull();
+  });
+
+  it('用已輪換掉的 refresh token 撤銷，同樣撤銷授權', async () => {
+    const first = await exchange(await createAuthorizationCode(base));
+    const second = await refresh(first.refresh_token);
+    await revokeToken(first.refresh_token);
+    expect(await verifyAccessToken(second.access_token)).toBeNull();
+  });
+
+  it('MAC 不符的 refresh token 或已輪換的 access token 不能撤銷授權', async () => {
+    const first = await exchange(await createAuthorizationCode(base));
+    const second = await refresh(first.refresh_token);
+    const [grantId, secret] = first.refresh_token.split('.');
+    for (const t of [`${grantId}.${secret}.wronghmac`, first.access_token]) {
+      // eslint-disable-next-line no-await-in-loop
+      await revokeToken(t);
+    }
+    expect(await verifyAccessToken(second.access_token)).not.toBeNull();
   });
 
   it('refresh token 過期的授權不再列出', async () => {

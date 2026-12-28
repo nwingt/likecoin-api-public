@@ -26,6 +26,7 @@ function clientWith(...redirectUris: string[]) {
 beforeEach(() => {
   resetClientCache();
   mockGet.mockReset();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   config.MCP_OAUTH_CLIENT_HOST_ALLOWLIST = 'client.example, other.example';
 });
 
@@ -94,10 +95,33 @@ describe('resolveClient', () => {
     'http://localhost@evil.example/cb',
     'https:client.example/cb',
     '/cb',
-  ])('rejects a document registering %s', async (uri) => {
-    /* eslint-disable-next-line camelcase */
-    mockGet.mockResolvedValue(respond({ ...doc, redirect_uris: [doc.redirect_uris[0], uri] }));
+  ])('ignores the unsupported redirect %s, and rejects a document with nothing else', async (uri) => {
+    /* eslint-disable camelcase */
+    mockGet.mockResolvedValueOnce(respond({ ...doc, redirect_uris: [uri] }));
     await expect(resolveClient(ID)).rejects.toThrow('INVALID_CLIENT');
+    mockGet.mockResolvedValueOnce(respond({ ...doc, redirect_uris: [uri, ...doc.redirect_uris] }));
+    /* eslint-enable camelcase */
+    const client = await resolveClient(ID);
+    expect(client).toEqual(clientWith('https://client.example/cb'));
+    expect(() => assertRedirectUri(client, uri)).toThrow('INVALID_REDIRECT_URI');
+  });
+
+  it.each([
+    ['an HTTP status', () => Promise.reject(Object.assign(new Error('Request failed'), {
+      code: 'ERR_BAD_REQUEST', response: { status: 302, data: 'SECRET_BODY' },
+    })), 302, 'ERR_BAD_REQUEST'],
+    ['the content type', () => Promise.resolve({ ...respond('SECRET_BODY', 'text/html'), status: 200 }), 200, 'content-type'],
+    ['the schema', () => Promise.resolve({ ...respond({ ...doc, client_name: '', extra: 'SECRET_BODY' }), status: 200 }), 200, 'schema: client_name'],
+    ['the client_id', () => Promise.resolve({ ...respond({ ...doc, client_id: 'SECRET_BODY' }), status: 200 }), 200, 'client_id mismatch'],
+  ])('logs %s of a failed lookup without the document', async (_, response, status, reason) => {
+    // eslint-disable-next-line no-console
+    const warn = vi.mocked(console.warn);
+    warn.mockClear();
+    mockGet.mockImplementationOnce(response);
+    await expect(resolveClient(ID)).rejects.toThrow('INVALID_CLIENT');
+    expect(warn.mock.calls).toEqual([[
+      'MCP client metadata rejected', { host: 'client.example', status, reason },
+    ]]);
   });
 
   it('accepts a document mixing https and http loopback redirects', async () => {

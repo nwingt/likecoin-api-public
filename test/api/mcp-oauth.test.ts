@@ -239,6 +239,51 @@ describe('MCP OAuth routes', () => {
     expect((await postForm('/api/oauth/token', { ...codeExchange, code })).status).toBe(200);
   });
 
+  it.each([
+    ['JSON', 'application/json', (b: object) => JSON.stringify(b)],
+    ['畸形 JSON', 'application/json', (b: object) => JSON.stringify(b).slice(0, -1)],
+    ['畸形 content-type 的 JSON', 'application/json;;', (b: object) => JSON.stringify(b)],
+    ['純文字', 'text/plain', (b: object) => String(new URLSearchParams(b as Record<string, string>))],
+  ])('token 與 revoke 端點拒絕 %s，且不記錄內容', async (_, type, encode) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { accessToken, refreshToken } = await authorizeAs(WALLET_A);
+    for (const [url, body] of [
+      ['/api/oauth/token', { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: CLIENT_ID }],
+      ['/api/oauth/revoke', { token: refreshToken }],
+    ] as const) {
+      const res = await axiosist.post(url, Buffer.from(encode(body)), {
+        validateStatus: () => true, headers: { 'Content-Type': type },
+      });
+      expect(res.status).toBe(400);
+      expect(res.data).toEqual({ error: 'invalid_request' });
+    }
+    expect(await verifyAccessToken(accessToken)).not.toBeNull();
+    expect(JSON.stringify(log.mock.calls)).not.toContain(refreshToken.slice(0, 20));
+    log.mockRestore();
+  });
+
+  it('授權管理端點只接受 Authorization header，不接受 cookie 或 query', async () => {
+    const { accessToken, grantId } = await authorizeAs(WALLET_A);
+    const attempts = [
+      { headers: { Cookie: `likecoin_auth=${loginA}` }, query: '' },
+      { headers: {}, query: `?access_token=${loginA}` },
+    ];
+    for (const { headers, query } of attempts) {
+      const options = { validateStatus: () => true, headers };
+      for (const res of [
+        await axiosist.post(`/api/oauth/authorize/preview${query}`, authorizeBody, options),
+        await axiosist.post(`/api/oauth/authorize/approve${query}`, { ...authorizeBody, ...pkce }, options),
+        await axiosist.post(`/api/oauth/authorize/deny${query}`, target, options),
+        await axiosist.get(`/api/oauth/grants${query}`, options),
+        await axiosist.delete(`/api/oauth/grants/${grantId}${query}`, options),
+      ]) {
+        expect(res.status).toBe(401);
+        expect(res.data).toBe('LOGIN_NEEDED');
+      }
+    }
+    expect(await verifyAccessToken(accessToken)).not.toBeNull();
+  });
+
   it('出版者可列出並撤銷自己的授權，不能撤銷別人的', async () => {
     const { accessToken } = await authorizeAs(WALLET_A);
     const list = await get('/api/oauth/grants', loginA);

@@ -58,6 +58,9 @@ export interface OAuthGrantData {
   refreshTokenHash: string;
   refreshTokenExpiresAt: number;
   refreshFamilyKey: string;
+  // Absent until the first rotation.
+  previousRefreshTokenHash?: string;
+  rotatedAt?: number;
   expireAt: Timestamp;
   createdAt: number;
   lastUsedAt: number | null;

@@ -71,6 +71,9 @@ function getInputSchema(tool: McpTool<any>): Tool['inputSchema'] {
   return schema;
 }
 
+// Every registered tool only reads, so a tool which writes must not inherit these.
+const READ_ONLY_ANNOTATIONS = { readOnlyHint: true, openWorldHint: false };
+
 function listTools(ctx: McpGrantContext) {
   return {
     tools: MCP_TOOLS
@@ -79,6 +82,7 @@ function listTools(ctx: McpGrantContext) {
         name: tool.name,
         description: tool.description,
         inputSchema: getInputSchema(tool),
+        annotations: READ_ONLY_ANNOTATIONS,
       })),
   };
 }
