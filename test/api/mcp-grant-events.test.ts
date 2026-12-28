@@ -92,12 +92,16 @@ describe('MCP grant lifecycle log', () => {
     expect(events()).toEqual([]);
   });
 
-  it('records a revocation by refresh token reuse, but not a tolerated retry', async () => {
+  it('records a tolerated retry, then the revocation by refresh token reuse', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { refreshToken, grantId } = await authorizeAs(WALLET);
     await refresh(refreshToken);
-    await refresh(refreshToken);
     expect(events()).toEqual([]);
+    await refresh(refreshToken);
+    expect(events()).toEqual([[PUBSUB_TOPIC_MISC, expect.anything(), {
+      logType: 'MCPGrantRefreshRetried', grantId, wallet: WALLET, clientId: CLIENT_ID,
+    }]]);
+    publish.mockClear();
     vi.advanceTimersByTime(31_000);
     expect((await refresh(refreshToken)).status).toBe(400);
     expectRevoked(grantId, 'refresh_reuse');

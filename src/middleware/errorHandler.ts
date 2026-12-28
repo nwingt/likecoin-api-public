@@ -11,7 +11,8 @@ export default function errorHandler(
   next: NextFunction,
 ): void {
   // The app-wide JSON parser fails before these routes, and its error holds the raw token.
-  if (FORM_ONLY_PATH_REGEX.test(req.path) && (err as { type?: string }).type) {
+  const { type, status = 500 } = err as { type?: string; status?: number };
+  if (FORM_ONLY_PATH_REGEX.test(req.path) && type && status < 500) {
     res.status(400).json({ error: 'invalid_request' });
     return;
   }

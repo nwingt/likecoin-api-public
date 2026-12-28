@@ -38,6 +38,7 @@ export type McpRevokeReason = 'user' | 'token_revocation' | 'code_replay' | 'ref
 export type McpGrantEvent = { grantId: string; wallet: string; clientId: string } & (
   | { logType: 'MCPGrantIssued'; scopes: McpScope[] }
   | { logType: 'MCPGrantRevoked'; reason: McpRevokeReason }
+  | { logType: 'MCPGrantRefreshRetried' }
 );
 
 // Called only once the change is committed, so the log never reports an aborted one.
@@ -230,10 +231,16 @@ export async function refreshGrant(input: {
     const hash = sha256(input.refreshToken);
     if (!constantTimeEqual(hash, data.refreshTokenHash)) {
       // Only an issued token proves leakage, a made-up one must not revoke the grant.
-      if (isFamilyRefreshToken(data.refreshFamilyKey, parsed) && !isRefreshRetry(data, hash)) {
-        t.update(grantRef, revocation());
-        event = revokedEvent(grantId, data, 'refresh_reuse');
+      if (!isFamilyRefreshToken(data.refreshFamilyKey, parsed)) return null;
+      if (isRefreshRetry(data, hash)) {
+        // Tolerated, yet logged: a retry right after a rotation the client did not make is theft.
+        event = {
+          logType: 'MCPGrantRefreshRetried', grantId, wallet: data.wallet, clientId: data.clientId,
+        };
+        return null;
       }
+      t.update(grantRef, revocation());
+      event = revokedEvent(grantId, data, 'refresh_reuse');
       return null;
     }
     if (Date.now() >= data.refreshTokenExpiresAt) return null;
