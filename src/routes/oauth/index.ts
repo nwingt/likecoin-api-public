@@ -70,6 +70,17 @@ function noStore(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
+// A third-party app's token must not mint or manage grants that outlive it.
+function requireFirstParty(req: Request, res: Response, next: NextFunction): void {
+  if (req.user?.azp) {
+    next(new ValidationError('OAUTH_FIRST_PARTY_ONLY', 403));
+    return;
+  }
+  next();
+}
+
+const firstPartyAuth = (permission: string) => [jwtAuth(permission), requireFirstParty];
+
 function getWallet(req: Request): string {
   const wallet = req.user?.wallet;
   if (!wallet) throw new ValidationError('WALLET_NOT_SET', 403);
@@ -102,7 +113,7 @@ function buildRedirect(redirectUri: string, params: Record<string, string | unde
 
 router.post(
   '/authorize/preview',
-  jwtAuth('read:nftbook'),
+  firstPartyAuth('read:nftbook'),
   authorizeLimiter,
   async (req, res, next) => {
     try {
@@ -125,7 +136,7 @@ router.post(
 
 router.post(
   '/authorize/approve',
-  jwtAuth('write:nftbook'),
+  firstPartyAuth('write:nftbook'),
   authorizeLimiter,
   async (req, res, next) => {
     try {
@@ -152,7 +163,7 @@ router.post(
 
 router.post(
   '/authorize/deny',
-  jwtAuth('read:nftbook'),
+  firstPartyAuth('read:nftbook'),
   authorizeLimiter,
   async (req, res, next) => {
     try {
@@ -219,7 +230,7 @@ router.post(
   oauthErrorHandler,
 );
 
-router.get('/grants', jwtAuth('read:nftbook'), async (req, res, next) => {
+router.get('/grants', firstPartyAuth('read:nftbook'), async (req, res, next) => {
   try {
     res.json({ grants: await listGrants(getWallet(req)) });
   } catch (err) {
@@ -227,7 +238,7 @@ router.get('/grants', jwtAuth('read:nftbook'), async (req, res, next) => {
   }
 });
 
-router.delete('/grants/:id', jwtAuth('write:nftbook'), async (req, res, next) => {
+router.delete('/grants/:id', firstPartyAuth('write:nftbook'), async (req, res, next) => {
   try {
     await revokeGrant(getWallet(req), req.params.id as string);
     res.sendStatus(204);

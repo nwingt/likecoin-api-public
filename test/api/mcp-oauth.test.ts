@@ -8,7 +8,10 @@ import {
   authorizeAs, CLIENT_ID, CODE_CHALLENGE, REDIRECT_URI, VERIFIER,
 } from './mcp-helpers';
 import { MCP_OAUTH_AUTHORIZE_URL, MCP_RESOURCE_URL as RESOURCE } from '../../config/config';
-import { likeNFTBookUserCollection } from '../../src/util/firebase';
+import {
+  likeNFTBookUserCollection, oAuthClientCollection, oauthCodeCollection, oauthGrantCollection,
+} from '../../src/util/firebase';
+import { getProviderJWTSecret, jwtSignForAZP } from '../../src/util/jwt';
 import { verifyAccessToken } from '../../src/util/api/mcp/grant';
 import { resolveClient } from '../../src/util/api/mcp/client';
 import { ValidationError } from '../../src/util/ValidationError';
@@ -238,6 +241,34 @@ describe('MCP OAuth routes', () => {
     expect((await del(`/api/oauth/grants/${list.data.grants[0].id}`, loginB)).status).toBe(404);
     expect((await del(`/api/oauth/grants/${list.data.grants[0].id}`, loginA)).status).toBe(204);
     expect(await verifyAccessToken(accessToken)).toBeNull();
+  });
+
+  it('第三方 azp 登入 token 不能授權、列出或撤銷', async () => {
+    const azp = 'third-party-app';
+    await oAuthClientCollection.doc(azp).set({ secret: 'third-party-secret' } as any);
+    const { token } = jwtSignForAZP(
+      { wallet: WALLET_A, permissions: PERMISSIONS },
+      getProviderJWTSecret('third-party-secret'),
+      { azp },
+    );
+    const { accessToken, grantId } = await authorizeAs(WALLET_A);
+    const countDocs = async () => [
+      (await oauthCodeCollection.where('wallet', '==', WALLET_A).get()).size,
+      (await oauthGrantCollection.where('wallet', '==', WALLET_A).get()).size,
+    ];
+    const before = await countDocs();
+    for (const res of [
+      await post('/api/oauth/authorize/preview', authorizeBody, token),
+      await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, token),
+      await post('/api/oauth/authorize/deny', target, token),
+      await get('/api/oauth/grants', token),
+      await del(`/api/oauth/grants/${grantId}`, token),
+    ]) {
+      expect(res.status).toBe(403);
+      expect(res.data).toBe('OAUTH_FIRST_PARTY_ONLY');
+    }
+    expect(await countDocs()).toEqual(before);
+    expect(await verifyAccessToken(accessToken)).not.toBeNull();
   });
 
   it('revoke 端點撤銷 token，對未知 token 也回 200', async () => {
