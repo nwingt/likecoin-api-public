@@ -9,10 +9,18 @@ const MAX_DOCUMENT_BYTES = 64 * 1024;
 const JSON_CONTENT_TYPE_REGEX = /^application\/([\w.-]+\+)?json\s*(;|$)/i;
 const LOOPBACK_ORIGIN_REGEX = /^(http:\/\/(?:localhost|127\.0\.0\.1))(?::\d+)?(?=[/?]|$)/;
 
+// Consent redirects the browser to these, so schemes such as javascript: must never get through.
+function isSafeRedirectUri(uri: string): boolean {
+  return (
+    URL.canParse(uri)
+    && (uri.startsWith('https://') || LOOPBACK_ORIGIN_REGEX.test(uri))
+  );
+}
+
 const ClientDocumentSchema = z.object({
   client_id: z.string(),
   client_name: z.string().min(1),
-  redirect_uris: z.array(z.string()).nonempty(),
+  redirect_uris: z.array(z.string().refine(isSafeRedirectUri)).nonempty(),
 });
 
 export interface McpClientInfo {
@@ -35,7 +43,7 @@ function invalidClient(): ValidationError {
 function isAllowedClientId(clientId: string): boolean {
   if (!URL.canParse(clientId)) return false;
   const url = new URL(clientId);
-  const allowedHosts = MCP_OAUTH_CLIENT_HOST_ALLOWLIST.split(',').map((host) => host.trim());
+  const allowedHosts = MCP_OAUTH_CLIENT_HOST_ALLOWLIST.split(',').map((host) => host.trim().toLowerCase());
   // Comparing with href rejects anything URL parsing would rewrite, such as dot segments.
   return (
     url.href === clientId

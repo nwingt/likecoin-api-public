@@ -66,6 +66,9 @@ describe('resolveClient', () => {
       'https://client.example/meta.json#',
       ' https://client.example/meta.json',
       'https://CLIENT.example/meta.json',
+      'https://client.example\\@evil.example/meta.json',
+      // Cyrillic es (U+0441) posing as the Latin c.
+      'https://\u0441lient.example/meta.json',
       'https://127.0.0.1/meta.json',
       'https://[::1]/meta.json',
       'https://169.254.169.254/latest/meta-data',
@@ -73,6 +76,35 @@ describe('resolveClient', () => {
       '',
     ].map((id) => expect(resolveClient(id), id).rejects.toThrow('INVALID_CLIENT')));
     expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('matches allowlist entries written with capitals', async () => {
+    config.MCP_OAUTH_CLIENT_HOST_ALLOWLIST = ' Client.Example ';
+    mockGet.mockResolvedValue(respond(doc));
+    await expect(resolveClient(ID)).resolves.toEqual(clientWith('https://client.example/cb'));
+  });
+
+  it.each([
+    // eslint-disable-next-line no-script-url
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'cursor://callback',
+    'http://example.com/cb',
+    'http://localhost.evil.com/cb',
+    'http://localhost@evil.example/cb',
+    'https:client.example/cb',
+    '/cb',
+  ])('rejects a document registering %s', async (uri) => {
+    /* eslint-disable-next-line camelcase */
+    mockGet.mockResolvedValue(respond({ ...doc, redirect_uris: [doc.redirect_uris[0], uri] }));
+    await expect(resolveClient(ID)).rejects.toThrow('INVALID_CLIENT');
+  });
+
+  it('accepts a document mixing https and http loopback redirects', async () => {
+    const uris = ['https://client.example/cb', 'http://localhost/callback', 'http://127.0.0.1:8080/callback'];
+    /* eslint-disable-next-line camelcase */
+    mockGet.mockResolvedValue(respond({ ...doc, redirect_uris: uris }));
+    await expect(resolveClient(ID)).resolves.toEqual(clientWith(...uris));
   });
 
   it('rejects every client when the allowlist is empty', async () => {
