@@ -1,5 +1,4 @@
 import type { Request } from 'express';
-import { toWebRequest } from '@modelcontextprotocol/node';
 import {
   createMcpHandler, ProtocolError, ProtocolErrorCode, Server, type Tool,
 } from '@modelcontextprotocol/server';
@@ -8,7 +7,9 @@ import { ValidationError } from '../../ValidationError';
 import { publishToolCallAudit } from './audit';
 import { getBearerChallenge } from './challenge';
 import type { McpGrantContext } from './grant';
-import { MCP_TOOLS } from './tools';
+import {
+  canUseTool, findTool, MCP_TOOLS, type McpTool,
+} from './tools';
 
 function toolResult(text: string, isError?: boolean) {
   return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
@@ -19,8 +20,8 @@ async function callTool(req: Request, ctx: McpGrantContext, name: string, args: 
   // Stands for anything thrown, which the caller masks.
   let outcome = 'INTERNAL_ERROR';
   try {
-    const tool = MCP_TOOLS.find((t) => t.name === name && ctx.scopes.includes(t.scope));
-    if (!tool) {
+    const tool = findTool(name);
+    if (!tool || !canUseTool(ctx, tool)) {
       outcome = 'TOOL_NOT_FOUND';
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
     }
@@ -55,18 +56,29 @@ async function maskErrors<T>(run: () => T | Promise<T>): Promise<T> {
   }
 }
 
+const inputSchemaCache = new WeakMap<McpTool<any>, Tool['inputSchema']>();
+
+function getInputSchema(tool: McpTool<any>): Tool['inputSchema'] {
+  let schema = inputSchemaCache.get(tool);
+  if (!schema) {
+    // MCP requires an object type at the root, which unions do not emit.
+    schema = {
+      ...z.toJSONSchema(tool.inputSchema, { io: 'input' }),
+      type: 'object',
+    } as Tool['inputSchema'];
+    inputSchemaCache.set(tool, schema);
+  }
+  return schema;
+}
+
 function listTools(ctx: McpGrantContext) {
   return {
     tools: MCP_TOOLS
-      .filter((tool) => ctx.scopes.includes(tool.scope))
-      .map(({ name, description, inputSchema }) => ({
-        name,
-        description,
-        // MCP requires an object type at the root, which unions do not emit.
-        inputSchema: {
-          ...z.toJSONSchema(inputSchema, { io: 'input' }),
-          type: 'object',
-        } as Tool['inputSchema'],
+      .filter((tool) => canUseTool(ctx, tool))
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: getInputSchema(tool),
       })),
   };
 }
@@ -99,8 +111,8 @@ function isMalformedToolCall({ name, arguments: args }: { name?: unknown; argume
 
 // Checked ahead of the SDK, as an HTTP 403 is what makes clients ask for more scopes.
 function getMissingScope(ctx: McpGrantContext, name: unknown): string | undefined {
-  const tool = MCP_TOOLS.find((t) => t.name === name);
-  return tool && !ctx.scopes.includes(tool.scope) ? tool.scope : undefined;
+  const tool = findTool(name);
+  return tool && !canUseTool(ctx, tool) ? tool.scope : undefined;
 }
 
 // eslint-disable-next-line import/prefer-default-export
@@ -108,6 +120,7 @@ export async function handleMcpRequest(
   req: Request,
   ctx: McpGrantContext,
   body: unknown,
+  webRequest: globalThis.Request,
 ): Promise<globalThis.Response> {
   // One batch could carry many calls past the per-request rate limit.
   if (Array.isArray(body)) {
@@ -145,7 +158,7 @@ export async function handleMcpRequest(
       console.warn(err);
     },
   });
-  const res = await handler.fetch(await toWebRequest(req, body), { parsedBody: body });
+  const res = await handler.fetch(webRequest, { parsedBody: body });
   // eslint-disable-next-line no-console
   if (res.status >= 500) console.error(lastError);
   return res;

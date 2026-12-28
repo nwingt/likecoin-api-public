@@ -3,11 +3,10 @@ import {
   db, likeNFTBookUserCollection, oauthCodeCollection, oauthGrantCollection, Timestamp,
 } from '../../firebase';
 import { ValidationError } from '../../ValidationError';
-import { MCP_RESOURCE_URL } from '../../../../config/config';
+import { constantTimeEqual } from '../../misc';
+import { MCP_RESOURCE_URL } from './config';
+import sha256 from './hash';
 import type { McpScope } from './scopes';
-import type { OAuthCodeData, OAuthGrantData } from '../../../types/firestore';
-
-export type { OAuthCodeData, OAuthGrantData };
 
 const CODE_TTL_MS = 60 * 1000;
 // Kept well past the code's validity, so a replay can still be detected.
@@ -45,14 +44,8 @@ function randomSecret(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
 
-function sha256(value: string, encoding: 'hex' | 'base64url' = 'hex'): string {
-  return crypto.createHash('sha256').update(value).digest(encoding);
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const bufferA = Buffer.from(a);
-  const bufferB = Buffer.from(b);
-  return bufferA.length === bufferB.length && crypto.timingSafeEqual(bufferA, bufferB);
+function revocation() {
+  return { revokedAt: Date.now() };
 }
 
 function parseToken(token: string) {
@@ -88,13 +81,9 @@ function issueTokens(grantId: string, scopes: McpScope[], familyKey: string) {
   return { stored, response };
 }
 
-export async function isMcpEnabledForWallet(wallet: string): Promise<boolean> {
-  const doc = await likeNFTBookUserCollection.doc(wallet).get();
-  return doc.data()?.isMcpEnabled === true;
-}
-
 export async function assertMcpEnabled(wallet: string): Promise<void> {
-  if (!await isMcpEnabledForWallet(wallet)) {
+  const doc = await likeNFTBookUserCollection.doc(wallet).get();
+  if (doc.data()?.isMcpEnabled !== true) {
     throw new ValidationError('MCP_NOT_ENABLED', 403);
   }
 }
@@ -134,7 +123,7 @@ export async function exchangeAuthorizationCode(input: {
       // Returned rather than thrown, since throwing would abort the revocation.
       const usedGrantRef = oauthGrantCollection.doc(data.grantId);
       const grant = (await t.get(usedGrantRef)).data();
-      if (grant && !grant.revokedAt) t.update(usedGrantRef, { revokedAt: Date.now() });
+      if (grant && !grant.revokedAt) t.update(usedGrantRef, revocation());
       return null;
     }
     if (
@@ -142,7 +131,7 @@ export async function exchangeAuthorizationCode(input: {
       || data.clientId !== input.clientId
       || data.redirectUri !== input.redirectUri
       || data.resource !== input.resource
-      || !safeEqual(sha256(input.codeVerifier, 'base64url'), data.codeChallenge)
+      || !constantTimeEqual(sha256(input.codeVerifier, 'base64url'), data.codeChallenge)
     ) {
       return null;
     }
@@ -181,10 +170,10 @@ export async function refreshGrant(input: {
   const response = await db.runTransaction(async (t) => {
     const data = (await t.get(grantRef)).data();
     if (!data || data.revokedAt || data.clientId !== input.clientId) return null;
-    if (!safeEqual(sha256(input.refreshToken), data.refreshTokenHash)) {
+    if (!constantTimeEqual(sha256(input.refreshToken), data.refreshTokenHash)) {
       // Only an issued token proves leakage, a made-up one must not revoke the grant.
-      if (mac && safeEqual(mac, signRefreshSecret(data.refreshFamilyKey, secret))) {
-        t.update(grantRef, { revokedAt: Date.now() });
+      if (mac && constantTimeEqual(mac, signRefreshSecret(data.refreshFamilyKey, secret))) {
+        t.update(grantRef, revocation());
       }
       return null;
     }
@@ -209,7 +198,7 @@ export async function verifyAccessToken(token: string): Promise<McpGrantContext 
     || data.revokedAt
     || data.resource !== MCP_RESOURCE_URL
     || now >= data.accessTokenExpiresAt
-    || !safeEqual(sha256(token), data.accessTokenHash)
+    || !constantTimeEqual(sha256(token), data.accessTokenHash)
   ) {
     return null;
   }
@@ -230,8 +219,10 @@ export async function revokeToken(token: string): Promise<void> {
   const data = (await grantRef.get()).data();
   if (!data || data.revokedAt) return;
   const hash = sha256(token);
-  if (safeEqual(hash, data.accessTokenHash) || safeEqual(hash, data.refreshTokenHash)) {
-    await grantRef.update({ revokedAt: Date.now() });
+  const isIssuedToken = [data.accessTokenHash, data.refreshTokenHash]
+    .some((issued) => constantTimeEqual(hash, issued));
+  if (isIssuedToken) {
+    await grantRef.update(revocation());
   }
 }
 
@@ -243,7 +234,10 @@ export async function listGrants(wallet: string): Promise<Array<{
   createdAt: number;
   lastUsedAt: number | null;
 }>> {
-  const snapshot = await oauthGrantCollection.where('wallet', '==', wallet).get();
+  const snapshot = await oauthGrantCollection
+    .where('wallet', '==', wallet)
+    .where('revokedAt', '==', null)
+    .get();
   return snapshot.docs
     .map((doc) => ({ id: doc.id, ...doc.data() }))
     .filter((grant) => !grant.revokedAt && Date.now() < grant.refreshTokenExpiresAt)
@@ -260,5 +254,5 @@ export async function revokeGrant(wallet: string, grantId: string): Promise<void
   if (!grantRef || data?.wallet !== wallet) {
     throw new ValidationError('GRANT_NOT_FOUND', 404);
   }
-  if (!data.revokedAt) await grantRef.update({ revokedAt: Date.now() });
+  if (!data.revokedAt) await grantRef.update(revocation());
 }

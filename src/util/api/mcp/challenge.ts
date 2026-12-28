@@ -1,5 +1,5 @@
 import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/server';
-import { MCP_RESOURCE_URL } from '../../../../config/config';
+import { MCP_RESOURCE_URL } from './config';
 
 // RFC 6750 challenge, pointing clients at the RFC 9728 metadata to start authorization.
 // eslint-disable-next-line import/prefer-default-export

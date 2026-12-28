@@ -1,7 +1,7 @@
-import crypto from 'crypto';
 import type { Request } from 'express';
 import RateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { TEST_MODE } from '../../../constant';
+import sha256 from './hash';
 
 export function createLimiter(limit: number, getKey: (req: Request) => string | undefined) {
   return RateLimit({
@@ -24,7 +24,7 @@ export function getIpKey(req: Request): string {
 // Hashed, so the limiter store never holds a usable code or token.
 export function getCredentialKey(credential: unknown): string | undefined {
   if (typeof credential !== 'string' || !credential) return undefined;
-  return crypto.createHash('sha256').update(credential).digest('hex');
+  return sha256(credential);
 }
 
 // Follows grant_type, so an extra unused field cannot move a request to a fresh bucket.

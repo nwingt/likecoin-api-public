@@ -43,7 +43,7 @@ function invalidClient(): ValidationError {
 function isAllowedClientId(clientId: string): boolean {
   if (!URL.canParse(clientId)) return false;
   const url = new URL(clientId);
-  const allowedHosts = MCP_OAUTH_CLIENT_HOST_ALLOWLIST.split(',').map((host) => host.trim().toLowerCase());
+  const allowedHosts = (MCP_OAUTH_CLIENT_HOST_ALLOWLIST || '').split(',').map((host) => host.trim().toLowerCase());
   // Comparing with href rejects anything URL parsing would rewrite, such as dot segments.
   return (
     url.href === clientId

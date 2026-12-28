@@ -7,7 +7,7 @@ import { PeriodIdSchema } from '../../plus/schemas';
 import { getPlusReadingReportForWallet } from '../../plus/report';
 import { getOrderRef } from '../orderRef';
 import { ClassIdSchema, getOwnedBookInfo } from '../ownership';
-import { pick } from './books';
+import pick from './pick';
 import type { BookPurchaseCommissionFiltered, BookPurchaseData } from '../../../../types/book';
 import type { McpTool } from '.';
 
@@ -69,8 +69,7 @@ export const listOrdersTool: McpTool<{ classId: string; limit?: number; cursor?:
       .describe('The nextCursor of the previous page. Omit for the first page.'),
   }),
   async handler(ctx, { classId: inputClassId, limit = DEFAULT_LIMIT, cursor }) {
-    await getOwnedBookInfo(ctx, inputClassId);
-    const classId = inputClassId.toLowerCase();
+    const { classId } = await getOwnedBookInfo(ctx, inputClassId);
     const query = await likeNFTBookCollection.doc(classId).collection('transactions')
       .where('isPaid', '==', true)
       .get();

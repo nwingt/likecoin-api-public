@@ -12,7 +12,7 @@ const grantLimiter = createLimiter(120, (req) => req.mcp?.grantId);
 
 router.post('/', mcpOriginGuard, ipLimiter, mcpAuth, grantLimiter, async (req, res) => {
   const handle = toNodeHandler(
-    { fetch: () => handleMcpRequest(req, req.mcp!, req.body) },
+    { fetch: (webRequest) => handleMcpRequest(req, req.mcp!, req.body, webRequest) },
     // eslint-disable-next-line no-console
     { onerror: (err) => console.error(err) },
   );

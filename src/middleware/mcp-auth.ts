@@ -4,7 +4,7 @@ import { verifyAccessToken } from '../util/api/mcp/grant';
 import { MCP_ENABLED_SCOPES } from '../util/api/mcp/scopes';
 import { MCP_ALLOWED_ORIGINS } from '../../config/config';
 
-const allowedOrigins = MCP_ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+const allowedOrigins = (MCP_ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean);
 
 // Required by Streamable HTTP, so a web page cannot drive the server via DNS rebinding.
 export function mcpOriginGuard(req: Request, res: Response, next: NextFunction): void {

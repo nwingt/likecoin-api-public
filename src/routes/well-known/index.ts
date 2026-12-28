@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { MCP_OAUTH_ISSUER } from '../../constant';
 import { MCP_ENABLED_SCOPES } from '../../util/api/mcp/scopes';
-import { MCP_OAUTH_AUTHORIZE_URL, MCP_RESOURCE_URL } from '../../../config/config';
+import { MCP_OAUTH_AUTHORIZE_URL, MCP_RESOURCE_URL } from '../../util/api/mcp/config';
 
 const router = Router();
 

@@ -3,7 +3,7 @@ import { PUBSUB_TOPIC_MISC } from '../../../constant';
 import publisher from '../../gcloudPub';
 import { ClassIdSchema } from './ownership';
 import type { McpGrantContext } from './grant';
-import { MCP_TOOLS } from './tools';
+import { findTool } from './tools';
 
 // Of what the client sent, only the schema's own key names and a well-formed class id are kept.
 // Not awaited by callers, and never rejects, so auditing cannot delay or fail a call.
@@ -18,7 +18,7 @@ export async function publishToolCallAudit(
   try {
     const input = (args && typeof args === 'object' && !Array.isArray(args) ? args : {}) as Record<string, unknown>;
     const classId = ClassIdSchema.safeParse(input.classId);
-    const tool = MCP_TOOLS.find((t) => t.name === name);
+    const tool = findTool(name);
     const knownKeys = Object.keys((tool?.inputSchema as { shape?: object })?.shape ?? {});
     const keys = Object.keys(input);
     const argKeys = keys.filter((key) => knownKeys.includes(key));

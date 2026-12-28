@@ -15,3 +15,11 @@ export interface McpTool<I = unknown> {
 export const MCP_TOOLS: McpTool<any>[] = [
   listBooksTool, getBookTool, listOrdersTool, getSalesReportTool,
 ];
+
+export function findTool(name: unknown): McpTool<any> | undefined {
+  return MCP_TOOLS.find((tool) => tool.name === name);
+}
+
+export function canUseTool(ctx: McpGrantContext, tool: McpTool<any>): boolean {
+  return ctx.scopes.includes(tool.scope);
+}

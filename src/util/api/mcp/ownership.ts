@@ -12,10 +12,11 @@ export const ClassIdSchema = z.string().max(100).regex(/^[a-zA-Z0-9]+$/);
 export async function getOwnedBookInfo(
   ctx: McpGrantContext,
   classId: string,
-): Promise<NFTBookListingInfo> {
+): Promise<{ classId: string; bookInfo: NFTBookListingInfo }> {
   const notFound = new ValidationError('CLASS_ID_NOT_FOUND', 404);
   if (!ClassIdSchema.safeParse(classId).success) throw notFound;
-  const bookInfo = await getNftBookInfo(classId.toLowerCase());
+  const normalizedClassId = classId.toLowerCase();
+  const bookInfo = await getNftBookInfo(normalizedClassId);
   if (bookInfo.ownerWallet !== ctx.wallet || isNonNFTProduct(bookInfo)) throw notFound;
-  return bookInfo;
+  return { classId: normalizedClassId, bookInfo };
 }

@@ -1,32 +1,26 @@
 import express, {
   Router, type Request, type Response, type NextFunction,
 } from 'express';
-import { MCP_OAUTH_ISSUER } from '../../constant';
 import { jwtAuth } from '../../middleware/jwt';
-import { resolveClient, assertRedirectUri, type McpClientInfo } from '../../util/api/mcp/client';
 import {
-  createAuthorizationCode,
-  exchangeAuthorizationCode,
-  refreshGrant,
-  revokeToken,
-  listGrants,
-  revokeGrant,
-  assertMcpEnabled,
-} from '../../util/api/mcp/grant';
+  approveAuthorization,
+  denyAuthorization,
+  exchangeToken,
+  oauthErrorHandler,
+  previewAuthorization,
+} from '../../util/api/mcp/authorize';
+import { revokeToken, listGrants, revokeGrant } from '../../util/api/mcp/grant';
 import {
   createLimiter, getCredentialKey, getIpKey, getTokenCredential, getWalletKey,
 } from '../../util/api/mcp/rateLimit';
-import { parseScope } from '../../util/api/mcp/scopes';
 import {
   ApproveBodySchema,
   DenyBodySchema,
   PreviewBodySchema,
   RevokeBodySchema,
-  TokenBodySchema,
   parseRequest,
 } from '../../util/api/mcp/schemas';
 import { ValidationError } from '../../util/ValidationError';
-import { MCP_RESOURCE_URL } from '../../../config/config';
 
 const router = Router();
 
@@ -43,28 +37,6 @@ const revokeIpLimiter = createLimiter(600, getIpKey);
 const revokeCredentialLimiter = createLimiter(10, (req) => getCredentialKey(req.body?.token));
 
 const parseForm = express.urlencoded({ extended: false });
-
-const OAUTH_ERRORS: Record<string, string> = {
-  INVALID_GRANT: 'invalid_grant',
-  // The publisher lost access after authorizing, so the grant is no longer usable.
-  MCP_NOT_ENABLED: 'invalid_grant',
-  INVALID_TARGET: 'invalid_target',
-  UNSUPPORTED_GRANT_TYPE: 'unsupported_grant_type',
-};
-
-function oauthErrorHandler(err: unknown, req: Request, res: Response, next: NextFunction): void {
-  if (err instanceof ValidationError) {
-    res.status(400).json({ error: OAUTH_ERRORS[err.message] || 'invalid_request' });
-    return;
-  }
-  // body-parser errors carry a 4xx status, anything else is a genuine server error.
-  const { status } = err as { status?: number };
-  if (status && status < 500) {
-    res.status(400).json({ error: 'invalid_request' });
-    return;
-  }
-  next(err);
-}
 
 function noStore(req: Request, res: Response, next: NextFunction): void {
   res.set('Cache-Control', 'no-store');
@@ -88,30 +60,6 @@ function getWallet(req: Request): string {
   return wallet;
 }
 
-function assertResource(resource: string): void {
-  if (resource !== MCP_RESOURCE_URL) throw new ValidationError('INVALID_TARGET', 400);
-}
-
-// Nothing may be redirected to redirectUri until this has passed.
-async function resolveRedirectClient(
-  clientId: string,
-  redirectUri: string,
-): Promise<McpClientInfo> {
-  const client = await resolveClient(clientId);
-  assertRedirectUri(client, redirectUri);
-  return client;
-}
-
-function buildRedirect(redirectUri: string, params: Record<string, string | undefined>): string {
-  const url = new URL(redirectUri);
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined) url.searchParams.set(key, value);
-  });
-  // RFC 9207, lets the client detect a response from another authorization server.
-  url.searchParams.set('iss', MCP_OAUTH_ISSUER);
-  return url.toString();
-}
-
 router.post(
   '/authorize/preview',
   firstPartyAuth('read:nftbook'),
@@ -120,17 +68,7 @@ router.post(
     try {
       const wallet = getWallet(req);
       const body = parseRequest(PreviewBodySchema, req.body);
-      assertResource(body.resource);
-      const scopes = parseScope(body.scope);
-      // Before the client lookup, so only enabled publishers can trigger an outbound fetch.
-      await assertMcpEnabled(wallet);
-      const client = await resolveRedirectClient(body.client_id, body.redirect_uri);
-      res.json({
-        clientName: client.clientName,
-        clientHost: new URL(client.clientId).host,
-        scopes,
-        isEnabled: true,
-      });
+      res.json(await previewAuthorization(wallet, body));
     } catch (err) {
       next(err);
     }
@@ -145,20 +83,7 @@ router.post(
     try {
       const wallet = getWallet(req);
       const body = parseRequest(ApproveBodySchema, req.body);
-      assertResource(body.resource);
-      const scopes = parseScope(body.scope);
-      await assertMcpEnabled(wallet);
-      const client = await resolveRedirectClient(body.client_id, body.redirect_uri);
-      const code = await createAuthorizationCode({
-        wallet,
-        clientId: client.clientId,
-        clientName: client.clientName,
-        redirectUri: body.redirect_uri,
-        scopes,
-        codeChallenge: body.code_challenge,
-        resource: body.resource,
-      });
-      res.json({ redirectTo: buildRedirect(body.redirect_uri, { code, state: body.state }) });
+      res.json(await approveAuthorization(wallet, body));
     } catch (err) {
       next(err);
     }
@@ -173,11 +98,7 @@ router.post(
     try {
       const wallet = getWallet(req);
       const body = parseRequest(DenyBodySchema, req.body);
-      await assertMcpEnabled(wallet);
-      await resolveRedirectClient(body.client_id, body.redirect_uri);
-      res.json({
-        redirectTo: buildRedirect(body.redirect_uri, { error: 'access_denied', state: body.state }),
-      });
+      res.json(await denyAuthorization(wallet, body));
     } catch (err) {
       next(err);
     }
@@ -192,28 +113,7 @@ router.post(
   tokenCredentialLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const grantType = req.body?.grant_type;
-      if (typeof grantType === 'string' && !['authorization_code', 'refresh_token'].includes(grantType)) {
-        throw new ValidationError('UNSUPPORTED_GRANT_TYPE', 400);
-      }
-      const body = parseRequest(TokenBodySchema, req.body);
-      if (body.grant_type === 'authorization_code') {
-        // Checked first, so a wrong resource does not consume the code.
-        assertResource(body.resource);
-        res.json(await exchangeAuthorizationCode({
-          code: body.code,
-          clientId: body.client_id,
-          redirectUri: body.redirect_uri,
-          codeVerifier: body.code_verifier,
-          resource: body.resource,
-        }));
-        return;
-      }
-      if (body.resource !== undefined) assertResource(body.resource);
-      res.json(await refreshGrant({
-        refreshToken: body.refresh_token,
-        clientId: body.client_id,
-      }));
+      res.json(await exchangeToken(req.body));
     } catch (err) {
       next(err);
     }

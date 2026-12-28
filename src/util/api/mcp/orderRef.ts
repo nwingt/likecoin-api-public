@@ -1,7 +1,7 @@
-import crypto from 'crypto';
+import sha256 from './hash';
 
 // Cart and payment ids can unlock buyer data, so agents only ever see this hash of them.
 // eslint-disable-next-line import/prefer-default-export
 export function getOrderRef(paymentId: string): string {
-  return crypto.createHash('sha256').update(paymentId).digest('hex').slice(0, 16);
+  return sha256(paymentId).slice(0, 16);
 }

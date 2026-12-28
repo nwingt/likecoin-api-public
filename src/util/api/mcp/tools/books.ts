@@ -9,6 +9,7 @@ import {
 } from '../../likernft/book';
 import { TIMESTAMP_CURSOR_MAX } from '../../likernft/book/schemas';
 import { ClassIdSchema, getOwnedBookInfo } from '../ownership';
+import pick from './pick';
 import type { NFTBookListingInfo } from '../../../../types/book';
 import type { McpTool } from '.';
 
@@ -46,10 +47,6 @@ const DETAIL_PRICE_FIELDS = [
   'priceInDecimalByCurrency', 'description', 'isAutoDeliver', 'autoMemo', 'isAllowCustomPrice',
   'isTippingEnabled', 'plusPriceInDecimal', 'plusPriceInDecimalByCurrency',
 ] as const;
-
-export function pick<T, K extends keyof T>(source: T, keys: readonly K[]): Pick<T, K> {
-  return Object.fromEntries(keys.map((key) => [key, source[key]])) as Pick<T, K>;
-}
 
 // Contributors are reduced to their names, as their objects carry free text.
 function toBookSummary(bookInfo: NFTBookListingInfo) {
@@ -113,6 +110,7 @@ export const getBookTool: McpTool<{ classId: string }> = {
     classId: ClassIdSchema.describe('The class ID of the book, as returned by list_books.'),
   }),
   async handler(ctx, { classId }) {
-    return toBookDetail(await getOwnedBookInfo(ctx, classId));
+    const { bookInfo } = await getOwnedBookInfo(ctx, classId);
+    return toBookDetail(bookInfo);
   },
 };
