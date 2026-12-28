@@ -1,6 +1,7 @@
 import {
   describe, it, expect, beforeEach, afterEach, vi,
 } from 'vitest';
+import crypto from 'crypto';
 
 import mockEVMAddress from './address';
 import axiosist from './axiosist';
@@ -22,22 +23,25 @@ const PAID_ID = '11111111-1111-4111-8111-111111111111';
 const UNPAID_ID = '22222222-2222-4222-8222-222222222222';
 const BOOK_B_ORDER_ID = '33333333-3333-4333-8333-333333333333';
 const PERIOD = '2026-11';
+const RAW_IDS = [PAID_ID, UNPAID_ID, BOOK_B_ORDER_ID, 'pi_secret'];
+const refOf = (id: string) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 16);
 
 const ORDER_KEYS = [
-  'id', 'timestamp', 'classId', 'priceIndex', 'priceName', 'quantity', 'price',
-  'originalPrice', 'totalPrice', 'currency', 'status', 'isGift', 'hasCoupon',
+  'orderRef', 'timestamp', 'classId', 'priceIndex', 'priceName', 'quantity', 'priceUsd',
+  'originalPriceUsd', 'totalPriceUsd', 'currency', 'status', 'isGift', 'hasCoupon',
 ];
 const COMMISSION_KEYS = [
-  'type', 'classId', 'priceIndex', 'collectionId', 'amountTotal', 'amount', 'currency',
-  'stripeFeeAmount', 'timestamp',
+  'orderRef', 'isOwnBook', 'type', 'classId', 'priceIndex', 'collectionId', 'amountCents',
+  'amountTotalCents', 'stripeFeeCents', 'currency', 'timestamp',
 ];
 const PAYOUT_KEYS = [
   'periodId', 'classId', 'amountCents', 'currency', 'status', 'readingTimeMs', 'ttsTimeMs',
-  'readRatePerMin', 'ttsRatePerMin', 'updatedAt',
+  'readRateUsdPerMin', 'ttsRateUsdPerMin', 'updatedAt',
 ];
 const SUMMARY_KEYS = ['totalCents', 'paidCents', 'pendingCents', 'periodCount', 'bookCount'];
 const AUDIT_KEYS = [
   'logType', 'wallet', 'grantId', 'clientId', 'tool', 'isError', 'outcome', 'durationMs', 'argKeys',
+  'unknownArgCount',
 ];
 
 // Every one of these is stored on an order or commission, and none may reach the agent.
@@ -47,7 +51,6 @@ const SECRETS = [
   'Secret Sender', 'secret gift note', '+852 5555 0000', 'Secret Street', 'secret-tracking',
   'secret-tx-hash', 'secret-channel', 'secret auto memo', 'secret-error', 'SECRET_IP',
   'tr_secret', 'ch_secret', 'acct_secret', 'pi_secret', 'secret description',
-  'secret-owner-wallet',
 ];
 
 let tokenA: string;
@@ -95,7 +98,7 @@ async function setOrder(classId: string, id: string, data: Record<string, unknow
 async function setCommission(wallet: string, id: string, data: Record<string, unknown> = {}) {
   await likeNFTBookUserCollection.doc(wallet).collection('commissions').doc(id).set({
     type: 'connectedWallet',
-    ownerWallet: 'secret-owner-wallet',
+    ownerWallet: wallet,
     classId: BOOK_A,
     priceIndex: 0,
     collectionId: 'collection-1',
@@ -190,15 +193,15 @@ describe('list_orders', () => {
     expect(result.orders).toHaveLength(1);
     expect(Object.keys(result.orders[0]).sort()).toEqual([...ORDER_KEYS].sort());
     expect(result.orders[0]).toEqual({
-      id: PAID_ID,
+      orderRef: refOf(PAID_ID),
       timestamp: 1_700_000_000_000,
       classId: BOOK_A,
       priceIndex: 0,
       priceName: 'Ebook',
       quantity: 2,
-      price: 8,
-      originalPrice: 10,
-      totalPrice: 16,
+      priceUsd: 8,
+      originalPriceUsd: 10,
+      totalPriceUsd: 16,
       currency: 'usd',
       status: 'completed',
       isGift: true,
@@ -207,20 +210,36 @@ describe('list_orders', () => {
     expectNoSecrets(result);
   });
 
-  it('pages newest first', async () => {
+  it('pages newest first, without ever showing a raw order id', async () => {
     const newer = '44444444-4444-4444-8444-444444444444';
     await setOrder(BOOK_A, newer, { timestamp: ts(1_800_000_000_000) });
     const first = await call('list_orders', { classId: BOOK_A, limit: 1 });
-    expect(first.orders.map((o: any) => o.id)).toEqual([newer]);
-    expect(first.nextCursor).toBe(newer);
-    const second = await call('list_orders', { classId: BOOK_A, limit: 1, cursor: newer });
-    expect(second.orders.map((o: any) => o.id)).toEqual([PAID_ID]);
+    expect(first.orders.map((o: any) => o.orderRef)).toEqual([refOf(newer)]);
+    expect(first.nextCursor).toBe(refOf(newer));
+    const second = await call('list_orders', { classId: BOOK_A, limit: 1, cursor: first.nextCursor });
+    expect(second.orders.map((o: any) => o.orderRef)).toEqual([refOf(PAID_ID)]);
     expect(second.nextCursor).toBeNull();
+    const text = JSON.stringify([first, second]);
+    [...RAW_IDS, newer].forEach((id) => expect(text).not.toContain(id));
   });
 
-  it('rejects a cursor that is not an order of the book', async () => {
-    expect(await toolError('list_orders', { classId: BOOK_A, cursor: BOOK_B_ORDER_ID }))
-      .toBe('INVALID_CURSOR');
+  it.each([
+    'forged',
+    refOf(BOOK_B_ORDER_ID),
+    refOf(UNPAID_ID),
+    PAID_ID,
+  ])('rejects the cursor %s, which is not one of the book', async (cursor) => {
+    expect(await toolError('list_orders', { classId: BOOK_A, cursor })).toBe('INVALID_CURSOR');
+  });
+
+  it('takes the price of an early order from its dollar amount', async () => {
+    const early = '55555555-5555-4555-8555-555555555555';
+    await likeNFTBookCollection.doc(BOOK_A).collection('transactions').doc(early).set({
+      isPaid: true, price: 7.99, quantity: 3, timestamp: ts(1_600_000_000_000),
+    } as any);
+    const { orders } = await call('list_orders', { classId: BOOK_A });
+    expect(orders.find((o: any) => o.orderRef === refOf(early)))
+      .toMatchObject({ priceUsd: 7.99, totalPriceUsd: 23.97 });
   });
 
   it.each([
@@ -244,10 +263,13 @@ describe('list_orders', () => {
     const moderator = mockEVMAddress('d4');
     // The list is empty by default, and shared by reference with the source.
     LIKER_NFT_BOOK_GLOBAL_READONLY_MODERATOR_ADDRESSES.push(moderator);
-    const { accessToken } = await authorizeAs(moderator, ['sales:read']);
-    expect(await toolError('list_orders', { classId: BOOK_B }, accessToken))
-      .toBe('CLASS_ID_NOT_FOUND');
-    LIKER_NFT_BOOK_GLOBAL_READONLY_MODERATOR_ADDRESSES.pop();
+    try {
+      const { accessToken } = await authorizeAs(moderator, ['sales:read']);
+      expect(await toolError('list_orders', { classId: BOOK_B }, accessToken))
+        .toBe('CLASS_ID_NOT_FOUND');
+    } finally {
+      LIKER_NFT_BOOK_GLOBAL_READONLY_MODERATOR_ADDRESSES.pop();
+    }
   });
 });
 
@@ -258,18 +280,68 @@ describe('get_sales_report', () => {
     });
     expect(viaHttp.data.commissions).toHaveLength(1);
     const result = await call('get_sales_report', { report: 'commissions' });
+    const [row] = viaHttp.data.commissions;
     expect(result).toEqual({
-      commissions: viaHttp.data.commissions.map((c: any) => Object.fromEntries(
-        COMMISSION_KEYS.map((key) => [key, c[key]]),
-      )),
+      commissions: [{
+        orderRef: refOf(row.paymentId),
+        isOwnBook: true,
+        type: row.type,
+        classId: row.classId,
+        priceIndex: row.priceIndex,
+        collectionId: row.collectionId,
+        amountCents: row.amount,
+        amountTotalCents: row.amountTotal,
+        stripeFeeCents: row.stripeFeeAmount,
+        currency: row.currency,
+        timestamp: row.timestamp,
+      }],
+      hasMore: false,
     });
     expect(Object.keys(result.commissions[0]).sort()).toEqual([...COMMISSION_KEYS].sort());
     expectNoSecrets(result);
   });
 
+  it('marks earnings from a book of another publisher, without naming the owner', async () => {
+    await setCommission(WALLET_A, 'commission-a-on-b', {
+      type: 'channelCommission', classId: BOOK_B, ownerWallet: WALLET_B, paymentId: BOOK_B_ORDER_ID,
+    });
+    const result = await call('get_sales_report', { report: 'commissions' });
+    expect(result.commissions[1]).toEqual({
+      orderRef: refOf(BOOK_B_ORDER_ID),
+      isOwnBook: false,
+      type: 'channelCommission',
+      classId: BOOK_B,
+      priceIndex: 0,
+      collectionId: 'collection-1',
+      amountCents: 500,
+      amountTotalCents: 800,
+      stripeFeeCents: 40,
+      currency: 'usd',
+      timestamp: 1_700_000_000_000,
+    });
+    const text = JSON.stringify(result);
+    expect(text).not.toContain(WALLET_B);
+    RAW_IDS.forEach((id) => expect(text).not.toContain(id));
+  });
+
+  it.each([
+    ['no owner wallet', null],
+    ['a pre-migration owner wallet', 'like1oldwallet'],
+  ])('leaves isOwnBook out for a row with %s', async (_, ownerWallet) => {
+    await setCommission(WALLET_A, 'commission-legacy', { ownerWallet });
+    const { commissions } = await call('get_sales_report', { report: 'commissions' });
+    expect(commissions[1]).not.toHaveProperty('isOwnBook');
+  });
+
+  it('says there may be more commissions when the cap is reached', async () => {
+    await Promise.all(Array.from({ length: 249 }, (_, i) => setCommission(WALLET_A, `c-${i}`)));
+    expect((await call('get_sales_report', { report: 'commissions' })).hasMore).toBe(true);
+  });
+
   it('returns the Plus reading report of the publisher only', async () => {
     const result = await call('get_sales_report', { report: 'plus_reading' });
-    expect(Object.keys(result).sort()).toEqual(['payouts', 'summary']);
+    expect(Object.keys(result).sort()).toEqual(['hasMore', 'payouts', 'summary']);
+    expect(result.hasMore).toBe(false);
     expect(Object.keys(result.payouts[0]).sort()).toEqual([...PAYOUT_KEYS].sort());
     expect(Object.keys(result.summary).sort()).toEqual([...SUMMARY_KEYS].sort());
     expect(result.payouts.map((p: any) => p.classId)).toEqual([BOOK_A]);
@@ -286,7 +358,8 @@ describe('get_sales_report', () => {
   it('lists at most 250 payouts, while summing all of them', async () => {
     const classIds = Array.from({ length: 251 }, (_, i) => mockEVMAddress(0x1000 + i));
     await Promise.all(classIds.map((classId) => setPayout(WALLET_A, classId)));
-    const { payouts, summary } = await call('get_sales_report', { report: 'plus_reading' });
+    const { payouts, summary, hasMore } = await call('get_sales_report', { report: 'plus_reading' });
+    expect(hasMore).toBe(true);
     expect(payouts).toHaveLength(250);
     expect(summary.bookCount).toBe(252);
   });
@@ -350,11 +423,21 @@ describe('tool call audit record', () => {
       isError: false,
       outcome: 'success',
       argKeys: ['classId', 'limit'],
+      unknownArgCount: 0,
       classId: BOOK_A,
     }]);
     expect(Object.keys(auditRecords()[0]).sort()).toEqual([...AUDIT_KEYS, 'classId'].sort());
     expectNoSecrets(auditRecords());
     expect(JSON.stringify(auditRecords())).not.toContain(tokenA);
+  });
+
+  it('counts unknown argument names without keeping them', async () => {
+    await call('list_orders', { classId: BOOK_A, 'buyer@example.com': 1, [PAID_ID]: 2 });
+    expect(auditRecords()).toEqual([expect.objectContaining({
+      argKeys: ['classId'], unknownArgCount: 2,
+    })]);
+    expectNoSecrets(auditRecords());
+    expect(JSON.stringify(auditRecords())).not.toContain(PAID_ID);
   });
 
   it('omits the class id for a tool without one', async () => {
