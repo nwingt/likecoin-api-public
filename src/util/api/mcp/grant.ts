@@ -123,10 +123,14 @@ function issueTokens(grantId: string, scopes: McpScope[], familyKey: string) {
 }
 
 // Pass the transaction when inside one, so that a concurrent disable makes it retry.
-export async function assertMcpEnabled(wallet: string, t?: Transaction): Promise<void> {
+async function isMcpEnabledForWallet(wallet: string, t?: Transaction): Promise<boolean> {
   const ref = likeNFTBookUserCollection.doc(wallet);
   const doc = await (t ? t.get(ref) : ref.get());
-  if (doc.data()?.isMcpEnabled !== true) {
+  return doc.data()?.isMcpEnabled === true;
+}
+
+export async function assertMcpEnabled(wallet: string, t?: Transaction): Promise<void> {
+  if (!await isMcpEnabledForWallet(wallet, t)) {
     throw new ValidationError('MCP_NOT_ENABLED', 403);
   }
 }
@@ -273,6 +277,8 @@ export async function verifyAccessToken(token: string): Promise<McpGrantContext 
   ) {
     return null;
   }
+  // Checked on every call, so that disabling a wallet cuts off the tokens it already issued.
+  if (!await isMcpEnabledForWallet(data.wallet)) return null;
   if (!data.lastUsedAt || now - data.lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS) {
     // Usage bookkeeping only, so a failed write must not reject a valid token.
     await grantRef.update({ lastUsedAt: now }).catch(() => {});
