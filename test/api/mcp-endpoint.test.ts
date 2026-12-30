@@ -9,7 +9,7 @@ import * as z from 'zod-v4';
 import { authorizeAs, mcpPost, rpc } from './mcp-helpers';
 import axiosist from './axiosist';
 import { jwtSign } from './jwt';
-import { oauthGrantCollection } from '../../src/util/firebase';
+import { mcpGrantCollection } from '../../src/util/firebase';
 import { revokeGrant } from '../../src/util/api/mcp/grant';
 import { MCP_TOOLS } from '../../src/util/api/mcp/tools';
 import { ValidationError } from '../../src/util/ValidationError';
@@ -83,9 +83,9 @@ describe('MCP endpoint authentication', () => {
 
   it.each([
     ['revoked', (grantId: string) => revokeGrant(WALLET_A, grantId)],
-    ['expired', (grantId: string) => oauthGrantCollection.doc(grantId)
+    ['expired', (grantId: string) => mcpGrantCollection.doc(grantId)
       .update({ accessTokenExpiresAt: Date.now() - 1 })],
-    ['for another resource', (grantId: string) => oauthGrantCollection.doc(grantId)
+    ['for another resource', (grantId: string) => mcpGrantCollection.doc(grantId)
       .update({ resource: 'https://other.example/mcp' })],
   ])('rejects a token that is %s', async (_, invalidate) => {
     const { accessToken, grantId } = await authorizeAs(WALLET_A);

@@ -9,7 +9,7 @@ import {
 } from './mcp-helpers';
 import { MCP_OAUTH_AUTHORIZE_URL, MCP_RESOURCE_URL as RESOURCE } from '../../config/config';
 import {
-  likeNFTBookUserCollection, oAuthClientCollection, oauthCodeCollection, oauthGrantCollection,
+  likeNFTBookUserCollection, oAuthClientCollection, mcpCodeCollection, mcpGrantCollection,
 } from '../../src/util/firebase';
 import { getProviderJWTSecret, jwtSignForAZP } from '../../src/util/jwt';
 import { verifyAccessToken } from '../../src/util/api/mcp/grant';
@@ -304,8 +304,8 @@ describe('MCP OAuth routes', () => {
     );
     const { accessToken, grantId } = await authorizeAs(WALLET_A);
     const countDocs = async () => [
-      (await oauthCodeCollection.where('wallet', '==', WALLET_A).get()).size,
-      (await oauthGrantCollection.where('wallet', '==', WALLET_A).get()).size,
+      (await mcpCodeCollection.where('wallet', '==', WALLET_A).get()).size,
+      (await mcpGrantCollection.where('wallet', '==', WALLET_A).get()).size,
     ];
     const before = await countDocs();
     for (const res of [

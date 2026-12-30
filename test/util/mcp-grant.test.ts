@@ -4,7 +4,7 @@ import {
 } from 'vitest';
 import { MCP_RESOURCE_URL as RESOURCE } from '../../config/config';
 import {
-  db, likeNFTBookUserCollection, oauthCodeCollection, oauthGrantCollection,
+  db, likeNFTBookUserCollection, mcpCodeCollection, mcpGrantCollection,
 } from '../../src/util/firebase';
 import { parseScope, type McpScope } from '../../src/util/api/mcp/scopes';
 import {
@@ -152,7 +152,7 @@ describe('MCP OAuth grant', () => {
         // A stub ref keeps the data it was created with, and only the grant changes here.
         get: async (ref: any) => {
           const snapshot = await t.get(ref);
-          return snapshot.id === grantId ? oauthGrantCollection.doc(grantId).get() : snapshot;
+          return snapshot.id === grantId ? mcpGrantCollection.doc(grantId).get() : snapshot;
         },
       })));
       queue = result.catch(() => {});
@@ -207,7 +207,7 @@ describe('MCP OAuth grant', () => {
     await likeNFTBookUserCollection.doc(WALLET_A).update({ isMcpEnabled: false });
     await expect(exchange(code))
       .rejects.toMatchObject({ message: 'MCP_NOT_ENABLED', status: 403 });
-    expect((await oauthGrantCollection.get()).size).toBe(0);
+    expect((await mcpGrantCollection.get()).size).toBe(0);
   });
 
   it('reads the MCP flag inside the exchange and refresh transactions, so a concurrent disable retries them', async () => {
@@ -236,13 +236,13 @@ describe('MCP OAuth grant', () => {
     const day = 24 * 60 * 60 * 1000;
     const createdAt = Date.now();
     const code = await createAuthorizationCode(base);
-    const [codeDoc] = (await oauthCodeCollection.get()).docs;
+    const [codeDoc] = (await mcpCodeCollection.get()).docs;
     expect(codeDoc.data().expireAt.toMillis()).toBe(createdAt + day);
 
     const tokens = await exchange(code);
     const [grantId] = tokens.refresh_token.split('.');
     const grantExpireAt = async () => (
-      await oauthGrantCollection.doc(grantId).get()
+      await mcpGrantCollection.doc(grantId).get()
     ).data()?.expireAt.toMillis();
     expect(await grantExpireAt()).toBe(createdAt + 90 * day);
 
@@ -308,9 +308,9 @@ describe('MCP OAuth grant', () => {
   it('still verifies a token when writing lastUsedAt fails', async () => {
     const tokens = await exchange(await createAuthorizationCode(base));
     const [grantId] = tokens.access_token.split('.');
-    const ref = oauthGrantCollection.doc(grantId);
+    const ref = mcpGrantCollection.doc(grantId);
     const update = vi.fn().mockRejectedValue(new Error('UNAVAILABLE'));
-    const spy = vi.spyOn(oauthGrantCollection, 'doc').mockReturnValueOnce({ ...ref, update } as any);
+    const spy = vi.spyOn(mcpGrantCollection, 'doc').mockReturnValueOnce({ ...ref, update } as any);
     expect(await verifyAccessToken(tokens.access_token)).toMatchObject({ wallet: WALLET_A });
     expect(update).toHaveBeenCalled();
     spy.mockRestore();
@@ -321,7 +321,7 @@ describe('MCP OAuth grant', () => {
     const code = await createAuthorizationCode(base);
     const tokens = await exchange(code);
     const [grantId] = tokens.access_token.split('.');
-    const revokedAt = async () => (await oauthGrantCollection.doc(grantId).get()).data()?.revokedAt;
+    const revokedAt = async () => (await mcpGrantCollection.doc(grantId).get()).data()?.revokedAt;
     await revokeGrant(WALLET_A, grantId);
     const first = await revokedAt();
     vi.advanceTimersByTime(1000);

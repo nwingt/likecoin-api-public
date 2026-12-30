@@ -1,14 +1,14 @@
 import crypto from 'crypto';
 import type { Transaction } from 'firebase-admin/firestore';
 import {
-  db, likeNFTBookUserCollection, oauthCodeCollection, oauthGrantCollection, Timestamp,
+  db, likeNFTBookUserCollection, mcpCodeCollection, mcpGrantCollection, Timestamp,
 } from '../../firebase';
 import { ValidationError } from '../../ValidationError';
 import { constantTimeEqual } from '../../misc';
 import { MCP_RESOURCE_URL } from './config';
 import sha256 from './hash';
 import type { McpScope } from './scopes';
-import type { OAuthGrantData } from '../../../types/firestore';
+import type { McpGrantData } from '../../../types/firestore';
 
 const CODE_TTL_MS = 60 * 1000;
 // Kept well past the code's validity, so a replay can still be detected.
@@ -64,7 +64,7 @@ function revocation() {
 
 function revokedEvent(
   grantId: string,
-  { wallet, clientId }: OAuthGrantData,
+  { wallet, clientId }: McpGrantData,
   reason: McpRevokeReason,
 ): McpGrantEvent {
   return {
@@ -92,7 +92,7 @@ function isFamilyRefreshToken(
 }
 
 // A lost response or two concurrent refreshes present the token which was just rotated out.
-function isRefreshRetry({ previousRefreshTokenHash, rotatedAt = 0 }: OAuthGrantData, hash: string) {
+function isRefreshRetry({ previousRefreshTokenHash, rotatedAt = 0 }: McpGrantData, hash: string) {
   return (
     !!previousRefreshTokenHash
     && constantTimeEqual(hash, previousRefreshTokenHash)
@@ -146,7 +146,7 @@ export async function createAuthorizationCode(input: {
 }): Promise<string> {
   await assertMcpEnabled(input.wallet);
   const code = randomSecret();
-  await oauthCodeCollection.doc(sha256(code)).create({
+  await mcpCodeCollection.doc(sha256(code)).create({
     ...input,
     expiresAt: Date.now() + CODE_TTL_MS,
     expireAt: Timestamp.fromMillis(Date.now() + CODE_RETENTION_MS),
@@ -162,7 +162,7 @@ export async function exchangeAuthorizationCode(input: {
   codeVerifier: string;
   resource: string;
 }, onEvent?: OnMcpGrantEvent): Promise<TokenResponse> {
-  const codeRef = oauthCodeCollection.doc(sha256(input.code));
+  const codeRef = mcpCodeCollection.doc(sha256(input.code));
   let event: McpGrantEvent | undefined;
   const response = await db.runTransaction(async (t) => {
     event = undefined;
@@ -170,7 +170,7 @@ export async function exchangeAuthorizationCode(input: {
     if (!data) return null;
     if (data.grantId) {
       // Returned rather than thrown, since throwing would abort the revocation.
-      const usedGrantRef = oauthGrantCollection.doc(data.grantId);
+      const usedGrantRef = mcpGrantCollection.doc(data.grantId);
       const grant = (await t.get(usedGrantRef)).data();
       if (grant && !grant.revokedAt) {
         t.update(usedGrantRef, revocation());
@@ -192,7 +192,7 @@ export async function exchangeAuthorizationCode(input: {
     const grantId = crypto.randomUUID();
     const refreshFamilyKey = randomSecret();
     const tokens = issueTokens(grantId, data.scopes, refreshFamilyKey);
-    t.create(oauthGrantCollection.doc(grantId), {
+    t.create(mcpGrantCollection.doc(grantId), {
       wallet: data.wallet,
       clientId: data.clientId,
       clientName: data.clientName,
@@ -226,7 +226,7 @@ export async function refreshGrant(input: {
   const parsed = parseToken(input.refreshToken);
   if (!parsed) throw new ValidationError('INVALID_GRANT', 400);
   const { grantId } = parsed;
-  const grantRef = oauthGrantCollection.doc(grantId);
+  const grantRef = mcpGrantCollection.doc(grantId);
   let event: McpGrantEvent | undefined;
   const response = await db.runTransaction(async (t) => {
     event = undefined;
@@ -265,7 +265,7 @@ export async function refreshGrant(input: {
 export async function verifyAccessToken(token: string): Promise<McpGrantContext | null> {
   const grantId = parseToken(token)?.grantId;
   if (!grantId) return null;
-  const grantRef = oauthGrantCollection.doc(grantId);
+  const grantRef = mcpGrantCollection.doc(grantId);
   const data = (await grantRef.get()).data();
   const now = Date.now();
   if (
@@ -293,7 +293,7 @@ export async function revokeToken(token: string, onEvent?: OnMcpGrantEvent): Pro
   const parsed = parseToken(token);
   if (!parsed) return;
   const { grantId } = parsed;
-  const grantRef = oauthGrantCollection.doc(grantId);
+  const grantRef = mcpGrantCollection.doc(grantId);
   const data = (await grantRef.get()).data();
   if (!data || data.revokedAt) return;
   // A rotated-out refresh token revokes too, but a rotated-out access token cannot be verified.
@@ -315,7 +315,7 @@ export async function listGrants(wallet: string): Promise<Array<{
   createdAt: number;
   lastUsedAt: number | null;
 }>> {
-  const snapshot = await oauthGrantCollection
+  const snapshot = await mcpGrantCollection
     .where('wallet', '==', wallet)
     .where('revokedAt', '==', null)
     .get();
@@ -334,7 +334,7 @@ export async function revokeGrant(
   grantId: string,
   onEvent?: OnMcpGrantEvent,
 ): Promise<void> {
-  const grantRef = GRANT_ID_REGEX.test(grantId) ? oauthGrantCollection.doc(grantId) : null;
+  const grantRef = GRANT_ID_REGEX.test(grantId) ? mcpGrantCollection.doc(grantId) : null;
   const data = grantRef && (await grantRef.get()).data();
   if (!grantRef || data?.wallet !== wallet) {
     throw new ValidationError('GRANT_NOT_FOUND', 404);
