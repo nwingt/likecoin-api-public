@@ -7,19 +7,19 @@ import {
 const SECRET = '00000000-0000-0000-0000-000000000000.raw-secret-value';
 
 describe('MCP OAuth rate limit keys', () => {
-  it('wallet key 取自登入 wallet', () => {
+  it('takes the wallet key from the login wallet', () => {
     expect(getWalletKey({ user: { wallet: '0xA' } } as any)).toBe('0xA');
     expect(getWalletKey({} as any)).toBeUndefined();
   });
 
-  it('IP key 優先用 x-real-ip', () => {
+  it('prefers x-real-ip for the IP key', () => {
     const key = (headers: object, ip?: string) => getIpKey({ headers, ip } as any);
     expect(key({ 'x-real-ip': '203.0.113.1' }, '10.0.0.1')).toBe('203.0.113.1');
     expect(key({}, '10.0.0.1')).toBe('10.0.0.1');
     expect(key({ 'x-real-ip': '203.0.113.2' })).not.toBe(key({ 'x-real-ip': '203.0.113.1' }));
   });
 
-  it('同一 credential 同一 key，不同則不同，且不含原文', () => {
+  it('gives one key per credential, without the credential itself', () => {
     const key = getCredentialKey(SECRET) as string;
     expect(getCredentialKey(SECRET)).toBe(key);
     expect(getCredentialKey(`${SECRET}x`)).not.toBe(key);
@@ -27,13 +27,13 @@ describe('MCP OAuth rate limit keys', () => {
     expect(key).not.toContain('raw-secret-value');
   });
 
-  it('沒有字串 credential 時沒有 key', () => {
+  it('gives no key without a string credential', () => {
     for (const value of [undefined, '', ['a', 'b'], 1]) {
       expect(getCredentialKey(value)).toBeUndefined();
     }
   });
 
-  it('token 端點只取 grant_type 實際使用的 credential', () => {
+  it('keys the token endpoint on the credential its grant_type uses', () => {
     const body = { code: 'the-code', refresh_token: 'the-refresh-token' };
     expect(getTokenCredential({ ...body, grant_type: 'authorization_code' })).toBe('the-code');
     expect(getTokenCredential({ ...body, grant_type: 'refresh_token' })).toBe('the-refresh-token');

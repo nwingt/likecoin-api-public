@@ -68,7 +68,7 @@ describe('MCP OAuth routes', () => {
     await likeNFTBookUserCollection.doc(WALLET_A).set({ isMcpEnabled: true });
   });
 
-  it('protected resource metadata 指向本 server 與授權伺服器', async () => {
+  it('serves protected resource metadata naming this server and its authorization server', async () => {
     const issuer = await getIssuer();
     for (const path of ['/api/.well-known/oauth-protected-resource', '/api/.well-known/oauth-protected-resource/mcp']) {
       const res = await get(path);
@@ -81,7 +81,7 @@ describe('MCP OAuth routes', () => {
     }
   });
 
-  it('authorization server metadata 宣告 S256、CIMD 與 iss，不提供動態註冊', async () => {
+  it('serves authorization server metadata with S256, CIMD and iss, and no dynamic registration', async () => {
     const { data } = await get('/api/.well-known/oauth-authorization-server');
     expect(data.issuer).toMatch(/^https:\/\/api\.[^/]+$/);
     expect(data).toEqual({
@@ -100,7 +100,7 @@ describe('MCP OAuth routes', () => {
     });
   });
 
-  it('完整流程：preview → approve → token → refresh', async () => {
+  it('completes the flow: preview, approve, token, refresh', async () => {
     const preview = await post('/api/oauth/authorize/preview', authorizeBody, loginA);
     expect(preview.data).toEqual({
       clientName: 'Agent', clientHost: 'client.example', scopes: ['books:read'], isEnabled: true,
@@ -129,7 +129,7 @@ describe('MCP OAuth routes', () => {
     expect(reused.data).toEqual({ error: 'invalid_grant' });
   });
 
-  it('deny 回傳帶 access_denied 與 iss 的重定向網址', async () => {
+  it('returns a redirect with access_denied and iss on deny', async () => {
     const res = await post('/api/oauth/authorize/deny', { ...target, state: 'xyz' }, loginA);
     const redirect = new URL(res.data.redirectTo);
     expect(redirect.origin + redirect.pathname).toBe(REDIRECT_URI);
@@ -138,14 +138,14 @@ describe('MCP OAuth routes', () => {
     });
   });
 
-  it('未登入不能 approve；唯讀登入 token 也不能', async () => {
+  it('refuses approval without a login, or with a read-only login token', async () => {
     expect((await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce })).status).toBe(401);
     const readOnly = jwtSign({ wallet: WALLET_A, permissions: ['read:nftbook'] });
     const res = await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, readOnly);
     expect(res.status).toBe(403);
   });
 
-  it('沒有 wallet 的登入 token 回 WALLET_NOT_SET', async () => {
+  it('returns WALLET_NOT_SET for a login token without a wallet', async () => {
     const noWallet = jwtSign({ user: 'testing', permissions: PERMISSIONS });
     const res = await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, noWallet);
     expect(res.status).toBe(403);
@@ -153,7 +153,7 @@ describe('MCP OAuth routes', () => {
     expect((await get('/api/oauth/grants', noWallet)).status).toBe(403);
   });
 
-  it('未啟用 MCP 的出版者被拒，且不抓取用戶端 metadata', async () => {
+  it('refuses a publisher without MCP enabled before fetching client metadata', async () => {
     for (const res of [
       await post('/api/oauth/authorize/preview', authorizeBody, loginB),
       await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, loginB),
@@ -165,7 +165,7 @@ describe('MCP OAuth routes', () => {
     expect(resolveClient).not.toHaveBeenCalled();
   });
 
-  it('redirect_uri 不符時回錯誤而不是重定向網址', async () => {
+  it('returns an error instead of a redirect for a mismatched redirect_uri', async () => {
     const evil = { redirect_uri: 'https://evil.example/cb' };
     for (const res of [
       await approve(evil),
@@ -178,7 +178,7 @@ describe('MCP OAuth routes', () => {
     }
   });
 
-  it('用戶端無法解析時不產生重定向網址', async () => {
+  it('builds no redirect when the client cannot be resolved', async () => {
     vi.mocked(resolveClient).mockRejectedValue(new ValidationError('INVALID_CLIENT', 400));
     for (const res of [await approve(), await post('/api/oauth/authorize/deny', target, loginA)]) {
       expect(res.status).toBe(400);
@@ -187,7 +187,7 @@ describe('MCP OAuth routes', () => {
     }
   });
 
-  it('resource、scope、PKCE 不合規都拒絕', async () => {
+  it('rejects an invalid resource, scope or PKCE', async () => {
     for (const [over, error] of [
       [{ resource: 'https://other.example/mcp' }, 'INVALID_TARGET'],
       [{ resource: undefined }, 'INVALID_REQUEST'],
@@ -204,14 +204,14 @@ describe('MCP OAuth routes', () => {
     }
   });
 
-  it('token 端點以 OAuth 格式回錯誤', async () => {
+  it('answers token errors in the OAuth format', async () => {
     const res = await postForm('/api/oauth/token', { ...codeExchange, code: 'nope' });
     expect(res.status).toBe(400);
     expect(res.data).toEqual({ error: 'invalid_grant' });
     expect(res.headers['cache-control']).toBe('no-store');
   });
 
-  it('token 端點缺欄位回 invalid_request', async () => {
+  it('returns invalid_request when the token endpoint misses a field', async () => {
     const full: Record<string, string> = { ...codeExchange, code: 'nope' };
     for (const field of Object.keys(full)) {
       const body = { ...full };
@@ -224,7 +224,7 @@ describe('MCP OAuth routes', () => {
     expect(refresh.data).toEqual({ error: 'invalid_request' });
   });
 
-  it('token 端點拒絕錯誤的 resource 與不支援的 grant_type', async () => {
+  it('rejects a wrong resource and an unsupported grant_type at the token endpoint', async () => {
     const approved = await approve();
     const code = new URL(approved.data.redirectTo).searchParams.get('code') as string;
     const resource = 'https://other.example/mcp';
@@ -241,10 +241,10 @@ describe('MCP OAuth routes', () => {
 
   it.each([
     ['JSON', 'application/json', (b: object) => JSON.stringify(b)],
-    ['畸形 JSON', 'application/json', (b: object) => JSON.stringify(b).slice(0, -1)],
-    ['畸形 content-type 的 JSON', 'application/json;;', (b: object) => JSON.stringify(b)],
-    ['純文字', 'text/plain', (b: object) => String(new URLSearchParams(b as Record<string, string>))],
-  ])('token 與 revoke 端點拒絕 %s，且不記錄內容', async (_, type, encode) => {
+    ['malformed JSON', 'application/json', (b: object) => JSON.stringify(b).slice(0, -1)],
+    ['JSON with a malformed content type', 'application/json;;', (b: object) => JSON.stringify(b)],
+    ['plain text', 'text/plain', (b: object) => String(new URLSearchParams(b as Record<string, string>))],
+  ])('rejects %s at the token and revoke endpoints without logging it', async (_, type, encode) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { accessToken, refreshToken } = await authorizeAs(WALLET_A);
     for (const [url, body] of [
@@ -262,7 +262,7 @@ describe('MCP OAuth routes', () => {
     log.mockRestore();
   });
 
-  it('授權管理端點只接受 Authorization header，不接受 cookie 或 query', async () => {
+  it('accepts a login only from the Authorization header on consent and grant endpoints', async () => {
     const { accessToken, grantId } = await authorizeAs(WALLET_A);
     const attempts = [
       { headers: { Cookie: `likecoin_auth=${loginA}` }, query: '' },
@@ -284,7 +284,7 @@ describe('MCP OAuth routes', () => {
     expect(await verifyAccessToken(accessToken)).not.toBeNull();
   });
 
-  it('出版者可列出並撤銷自己的授權，不能撤銷別人的', async () => {
+  it('lets a publisher list and revoke their own grants, not those of others', async () => {
     const { accessToken } = await authorizeAs(WALLET_A);
     const list = await get('/api/oauth/grants', loginA);
     expect(list.data.grants).toHaveLength(1);
@@ -294,7 +294,7 @@ describe('MCP OAuth routes', () => {
     expect(await verifyAccessToken(accessToken)).toBeNull();
   });
 
-  it('第三方 azp 登入 token 不能授權、列出或撤銷', async () => {
+  it('refuses a third-party azp login token for approval, listing and revocation', async () => {
     const azp = 'third-party-app';
     await oAuthClientCollection.doc(azp).set({ secret: 'third-party-secret' } as any);
     const { token } = jwtSignForAZP(
@@ -322,7 +322,7 @@ describe('MCP OAuth routes', () => {
     expect(await verifyAccessToken(accessToken)).not.toBeNull();
   });
 
-  it('revoke 端點撤銷 token，對未知 token 也回 200', async () => {
+  it('revokes a token at the revoke endpoint, answering 200 for an unknown one too', async () => {
     const { accessToken, refreshToken } = await authorizeAs(WALLET_A);
     expect((await postForm('/api/oauth/revoke', { token: 'unknown' })).status).toBe(200);
     expect((await postForm('/api/oauth/revoke', { token: refreshToken })).status).toBe(200);
