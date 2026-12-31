@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { MCP_RESOURCE_URL } from '../../config/config';
-import { likeNFTBookCollection, likeNFTBookUserCollection } from '../../src/util/firebase';
+import { likeNFTBookCollection } from '../../src/util/firebase';
 import { createAuthorizationCode, exchangeAuthorizationCode } from '../../src/util/api/mcp/grant';
 import type { McpScope } from '../../src/util/api/mcp/scopes';
 import { makeTimestampFromMillis as ts } from '../stub/firebase';
@@ -24,12 +24,10 @@ export async function makeNFTBookStub(classId: string, overrides: Record<string,
   } as any);
 }
 
-// Also enables MCP for the wallet, since grants cannot be issued otherwise.
 export async function authorizeAs(
   wallet: string,
   scopes: McpScope[] = ['books:read'],
 ): Promise<{ accessToken: string; refreshToken: string; grantId: string }> {
-  await likeNFTBookUserCollection.doc(wallet).set({ isMcpBlocked: false }, { merge: true });
   const code = await createAuthorizationCode({
     wallet,
     clientId: CLIENT_ID,

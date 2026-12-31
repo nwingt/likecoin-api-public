@@ -65,7 +65,6 @@ describe('MCP OAuth routes', () => {
     vi.mocked(resolveClient).mockReset().mockResolvedValue({
       clientId: CLIENT_ID, clientName: 'Agent', redirectUris: [REDIRECT_URI],
     });
-    await likeNFTBookUserCollection.doc(WALLET_A).set({ isMcpBlocked: false });
   });
 
   it('serves protected resource metadata naming this server and its authorization server', async () => {

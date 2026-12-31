@@ -11,7 +11,6 @@ import { MCP_RESOURCE_URL as RESOURCE } from '../../config/config';
 import { PUBSUB_TOPIC_MISC } from '../../src/constant';
 import { createAuthorizationCode } from '../../src/util/api/mcp/grant';
 import publisher from '../../src/util/gcloudPub';
-import { likeNFTBookUserCollection } from '../../src/util/firebase';
 
 const WALLET = '0x1111111111111111111111111111111111111111';
 const login = jwtSign({ wallet: WALLET, permissions: ['read:nftbook', 'write:nftbook'] });
@@ -41,7 +40,6 @@ function expectRevoked(grantId: string, reason: string) {
 }
 
 async function exchangeBody() {
-  await likeNFTBookUserCollection.doc(WALLET).set({ isMcpBlocked: false });
   const code = await createAuthorizationCode({
     wallet: WALLET,
     clientId: CLIENT_ID,

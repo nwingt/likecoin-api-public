@@ -55,11 +55,12 @@ function assertResource(resource: string): void {
 // Nothing may be redirected to redirectUri until this has passed.
 async function resolveRedirectClient(
   wallet: string,
+  scopes: McpScope[],
   clientId: string,
   redirectUri: string,
 ): Promise<McpClientInfo> {
-  // Before the client lookup, so a blocked wallet can't trigger an outbound fetch.
-  await assertMcpAllowed(wallet, []);
+  // Before the client lookup, so a wallet which is refused can't trigger an outbound fetch.
+  await assertMcpAllowed(wallet, scopes);
   const client = await resolveClient(clientId);
   assertRedirectUri(client, redirectUri);
   return client;
@@ -81,7 +82,7 @@ export async function previewAuthorization(
 ): Promise<{ clientName: string; clientHost: string; scopes: McpScope[]; isEnabled: true }> {
   assertResource(body.resource);
   const scopes = parseScope(body.scope);
-  const client = await resolveRedirectClient(wallet, body.client_id, body.redirect_uri);
+  const client = await resolveRedirectClient(wallet, scopes, body.client_id, body.redirect_uri);
   return {
     clientName: client.clientName,
     clientHost: new URL(client.clientId).host,
@@ -96,7 +97,7 @@ export async function approveAuthorization(
 ): Promise<{ redirectTo: string }> {
   assertResource(body.resource);
   const scopes = parseScope(body.scope);
-  const client = await resolveRedirectClient(wallet, body.client_id, body.redirect_uri);
+  const client = await resolveRedirectClient(wallet, scopes, body.client_id, body.redirect_uri);
   const code = await createAuthorizationCode({
     wallet,
     clientId: client.clientId,
@@ -113,7 +114,8 @@ export async function denyAuthorization(
   wallet: string,
   body: z.infer<typeof DenyBodySchema>,
 ): Promise<{ redirectTo: string }> {
-  await resolveRedirectClient(wallet, body.client_id, body.redirect_uri);
+  // Denying grants nothing, so only a blocked wallet is refused.
+  await resolveRedirectClient(wallet, [], body.client_id, body.redirect_uri);
   return {
     redirectTo: buildRedirect(body.redirect_uri, { error: 'access_denied', state: body.state }),
   };
