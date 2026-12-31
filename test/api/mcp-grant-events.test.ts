@@ -41,7 +41,7 @@ function expectRevoked(grantId: string, reason: string) {
 }
 
 async function exchangeBody() {
-  await likeNFTBookUserCollection.doc(WALLET).set({ isMcpEnabled: true });
+  await likeNFTBookUserCollection.doc(WALLET).set({ isMcpBlocked: false });
   const code = await createAuthorizationCode({
     wallet: WALLET,
     clientId: CLIENT_ID,

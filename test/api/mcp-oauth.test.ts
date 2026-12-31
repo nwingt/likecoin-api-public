@@ -65,7 +65,7 @@ describe('MCP OAuth routes', () => {
     vi.mocked(resolveClient).mockReset().mockResolvedValue({
       clientId: CLIENT_ID, clientName: 'Agent', redirectUris: [REDIRECT_URI],
     });
-    await likeNFTBookUserCollection.doc(WALLET_A).set({ isMcpEnabled: true });
+    await likeNFTBookUserCollection.doc(WALLET_A).set({ isMcpBlocked: false });
   });
 
   it('serves protected resource metadata naming this server and its authorization server', async () => {
@@ -153,7 +153,8 @@ describe('MCP OAuth routes', () => {
     expect((await get('/api/oauth/grants', noWallet)).status).toBe(403);
   });
 
-  it('refuses a publisher without MCP enabled before fetching client metadata', async () => {
+  it('refuses a blocked wallet before fetching client metadata', async () => {
+    await likeNFTBookUserCollection.doc(WALLET_B).set({ isMcpBlocked: true });
     for (const res of [
       await post('/api/oauth/authorize/preview', authorizeBody, loginB),
       await post('/api/oauth/authorize/approve', { ...authorizeBody, ...pkce }, loginB),

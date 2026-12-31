@@ -29,7 +29,7 @@ export async function authorizeAs(
   wallet: string,
   scopes: McpScope[] = ['books:read'],
 ): Promise<{ accessToken: string; refreshToken: string; grantId: string }> {
-  await likeNFTBookUserCollection.doc(wallet).set({ isMcpEnabled: true }, { merge: true });
+  await likeNFTBookUserCollection.doc(wallet).set({ isMcpBlocked: false }, { merge: true });
   const code = await createAuthorizationCode({
     wallet,
     clientId: CLIENT_ID,

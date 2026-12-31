@@ -5,7 +5,7 @@ import { ValidationError } from '../../ValidationError';
 import { resolveClient, assertRedirectUri, type McpClientInfo } from './client';
 import { MCP_RESOURCE_URL } from './config';
 import {
-  assertMcpEnabled,
+  assertMcpAllowed,
   createAuthorizationCode,
   exchangeAuthorizationCode,
   refreshGrant,
@@ -58,8 +58,8 @@ async function resolveRedirectClient(
   clientId: string,
   redirectUri: string,
 ): Promise<McpClientInfo> {
-  // Before the client lookup, so only enabled publishers can trigger an outbound fetch.
-  await assertMcpEnabled(wallet);
+  // Before the client lookup, so a blocked wallet can't trigger an outbound fetch.
+  await assertMcpAllowed(wallet, []);
   const client = await resolveClient(clientId);
   assertRedirectUri(client, redirectUri);
   return client;

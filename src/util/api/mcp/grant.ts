@@ -7,7 +7,7 @@ import { ValidationError } from '../../ValidationError';
 import { constantTimeEqual } from '../../misc';
 import { MCP_RESOURCE_URL } from './config';
 import sha256 from './hash';
-import type { McpScope } from './scopes';
+import { MCP_ALLOWLISTED_SCOPES, type McpScope } from './scopes';
 import type { McpGrantData } from '../../../types/firestore';
 
 const CODE_TTL_MS = 60 * 1000;
@@ -122,15 +122,27 @@ function issueTokens(grantId: string, scopes: McpScope[], familyKey: string) {
   return { stored, response };
 }
 
-// Pass the transaction when inside one, so that a concurrent disable makes it retry.
-async function isMcpEnabledForWallet(wallet: string, t?: Transaction): Promise<boolean> {
+// Pass the transaction when inside one, so that a concurrent change of the flags makes it retry.
+export async function isMcpAllowed(
+  wallet: string,
+  scopes: McpScope[],
+  t?: Transaction,
+): Promise<boolean> {
   const ref = likeNFTBookUserCollection.doc(wallet);
-  const doc = await (t ? t.get(ref) : ref.get());
-  return doc.data()?.isMcpEnabled === true;
+  const data = (await (t ? t.get(ref) : ref.get())).data();
+  if (data?.isMcpBlocked) return false;
+  return (
+    data?.isMcpWriteEnabled === true
+    || !scopes.some((scope) => MCP_ALLOWLISTED_SCOPES.includes(scope))
+  );
 }
 
-export async function assertMcpEnabled(wallet: string, t?: Transaction): Promise<void> {
-  if (!await isMcpEnabledForWallet(wallet, t)) {
+export async function assertMcpAllowed(
+  wallet: string,
+  scopes: McpScope[],
+  t?: Transaction,
+): Promise<void> {
+  if (!await isMcpAllowed(wallet, scopes, t)) {
     throw new ValidationError('MCP_NOT_ENABLED', 403);
   }
 }
@@ -144,7 +156,7 @@ export async function createAuthorizationCode(input: {
   codeChallenge: string;
   resource: string;
 }): Promise<string> {
-  await assertMcpEnabled(input.wallet);
+  await assertMcpAllowed(input.wallet, input.scopes);
   const code = randomSecret();
   await mcpCodeCollection.doc(sha256(code)).create({
     ...input,
@@ -188,7 +200,7 @@ export async function exchangeAuthorizationCode(input: {
       return null;
     }
 
-    await assertMcpEnabled(data.wallet, t);
+    await assertMcpAllowed(data.wallet, data.scopes, t);
     const grantId = crypto.randomUUID();
     const refreshFamilyKey = randomSecret();
     const tokens = issueTokens(grantId, data.scopes, refreshFamilyKey);
@@ -248,7 +260,7 @@ export async function refreshGrant(input: {
       return null;
     }
     if (Date.now() >= data.refreshTokenExpiresAt) return null;
-    await assertMcpEnabled(data.wallet, t);
+    await assertMcpAllowed(data.wallet, data.scopes, t);
     const tokens = issueTokens(grantId, data.scopes, data.refreshFamilyKey);
     t.update(grantRef, {
       ...tokens.stored,
@@ -277,8 +289,8 @@ export async function verifyAccessToken(token: string): Promise<McpGrantContext 
   ) {
     return null;
   }
-  // Checked on every call, so that disabling a wallet cuts off the tokens it already issued.
-  if (!await isMcpEnabledForWallet(data.wallet)) return null;
+  // Checked on every call, so that blocking a wallet cuts off the tokens it already issued.
+  if (!await isMcpAllowed(data.wallet, data.scopes)) return null;
   if (!data.lastUsedAt || now - data.lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS) {
     // Usage bookkeeping only, so a failed write must not reject a valid token.
     await grantRef.update({ lastUsedAt: now }).catch(() => {});
